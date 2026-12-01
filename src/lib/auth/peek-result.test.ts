@@ -13,6 +13,7 @@ describe('toPeekResult', () => {
       ok: true,
       account_name: 'Acme',
       role: 'agent',
+      email: 'invitee@example.com',
       expires_at: '2026-10-20T00:00:00Z',
     };
     expect(toPeekResult(200, body)).toEqual(body);

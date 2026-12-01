@@ -143,6 +143,41 @@ vi.mock('@/lib/supabase/server', () => ({
   createClient: vi.fn(async () => supabaseMock),
 }))
 
+vi.mock('@supabase/supabase-js', () => ({
+  createClient: vi.fn(() => supabaseMock),
+}))
+vi.mock('@/lib/auth/server', () => ({
+  getAuth: () => ({
+    api: {
+      getSession: async () => ({
+        user: {
+          id: 'user-1',
+          email: 'user@example.test',
+          name: 'User',
+          image: null,
+          createdAt: new Date('2026-01-01T00:00:00.000Z'),
+        },
+      }),
+    },
+  }),
+}))
+vi.mock('@/lib/postgres/auth-pool', () => ({
+  getAuthPool: () => ({
+    query: async () => ({
+      rows: [
+        {
+          account_id: 'acct-1',
+          account_name: 'Acme',
+          account_role: callerRole,
+        },
+      ],
+    }),
+  }),
+}))
+vi.mock('next/headers', () => ({
+  headers: async () => new Headers(),
+}))
+
 vi.mock('@/lib/flows/admin-client', () => ({
   supabaseAdmin: () => ({
     from: () => {
@@ -193,6 +228,8 @@ function postContactTemplate(overrides: Record<string, unknown> = {}) {
 
 describe('POST /api/whatsapp/send — contact_id template path', () => {
   beforeEach(() => {
+    vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', 'https://db.example.test')
+    vi.stubEnv('NEXT_PUBLIC_SUPABASE_ANON_KEY', 'anon-test-key')
     conversationInserts.length = 0
     messageInserts.length = 0
     existingConversation = null
@@ -206,6 +243,7 @@ describe('POST /api/whatsapp/send — contact_id template path', () => {
 
   afterEach(() => {
     vi.clearAllMocks()
+    vi.unstubAllEnvs()
   })
 
   it('creates a conversation for a contact with none, then sends the template', async () => {
@@ -299,6 +337,8 @@ describe('POST /api/whatsapp/send — contact_id template path', () => {
 
 describe('POST /api/whatsapp/send — role enforcement', () => {
   beforeEach(() => {
+    vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', 'https://db.example.test')
+    vi.stubEnv('NEXT_PUBLIC_SUPABASE_ANON_KEY', 'anon-test-key')
     conversationInserts.length = 0
     messageInserts.length = 0
     existingConversation = {
@@ -316,6 +356,7 @@ describe('POST /api/whatsapp/send — role enforcement', () => {
 
   afterEach(() => {
     vi.clearAllMocks()
+    vi.unstubAllEnvs()
   })
 
   it('refuses a viewer with 403 and never reaches Meta', async () => {

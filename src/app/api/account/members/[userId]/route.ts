@@ -4,9 +4,9 @@
 //   PATCH  — change a member's role.   Admin+.
 //   DELETE — remove a member.          Admin+.
 //
-// Both delegate to SECURITY DEFINER RPCs from migration 018:
-//   - set_member_role(p_user_id, p_new_role)
-//   - remove_account_member(p_user_id)
+// Both delegate to SECURITY DEFINER functions from migration 0002:
+//   - set_account_member_role(p_caller_id, p_target_user_id, p_new_role)
+//   - remove_account_member(p_caller_id, p_target_user_id)
 //
 // The RPCs do the *real* authorisation work — caller must be
 // admin+, target must be in caller's account, target can't be the
@@ -15,10 +15,11 @@
 // ============================================================
 
 import { NextResponse } from "next/server";
-import type { PostgrestError } from "@supabase/supabase-js";
 
 import { requireRole, toErrorResponse } from "@/lib/auth/account";
+import { hasTrustedRequestOrigin } from "@/lib/auth/origin";
 import { isAccountRole } from "@/lib/auth/roles";
+import { getAuthPool } from "@/lib/postgres/auth-pool";
 import {
   checkRateLimit,
   rateLimitResponse,
@@ -31,14 +32,22 @@ const t = getT("Api");
 // Map known SQLSTATEs from the RPCs (see migration 018) onto HTTP
 // statuses. The `error.code` field is the SQLSTATE; the `message`
 // is the human-readable RAISE message we put in the migration.
-function rpcErrorToResponse(err: PostgrestError): NextResponse {
-  if (err.code === "42501") {
-    return NextResponse.json({ error: err.message }, { status: 403 });
+function databaseErrorResponse(error: unknown): NextResponse {
+  const code =
+    typeof error === "object" && error !== null && "code" in error
+      ? error.code
+      : undefined;
+  const message = error instanceof Error ? error.message : "";
+  if (code === "42501") {
+    return NextResponse.json({ error: message }, { status: 403 });
   }
-  if (err.code === "22023") {
-    return NextResponse.json({ error: err.message }, { status: 400 });
+  if (code === "22023" || code === "22P02") {
+    return NextResponse.json({ error: message || t("account.members.updateFailed") }, { status: 400 });
   }
-  console.error("[members route] unexpected RPC error:", err);
+  console.error("[members route] database error:", {
+    name: error instanceof Error ? error.name : "UnknownError",
+    code,
+  });
   return NextResponse.json(
     { error: t('account.members.updateFailed') },
     { status: 500 },
@@ -50,6 +59,9 @@ export async function PATCH(
   { params }: { params: Promise<{ userId: string }> },
 ) {
   try {
+    if (!hasTrustedRequestOrigin(request)) {
+      return NextResponse.json({ error: t("common.forbidden") }, { status: 403 });
+    }
     const ctx = await requireRole("admin");
 
     const limit = checkRateLimit(
@@ -84,12 +96,14 @@ export async function PATCH(
       );
     }
 
-    const { error } = await ctx.supabase.rpc("set_member_role", {
-      p_user_id: userId,
-      p_new_role: role,
-    });
-
-    if (error) return rpcErrorToResponse(error);
+    try {
+      await getAuthPool().query(
+        "SELECT app.set_account_member_role($1::uuid, $2::uuid, $3::app.account_role)",
+        [ctx.userId, userId, role],
+      );
+    } catch (error) {
+      return databaseErrorResponse(error);
+    }
 
     return NextResponse.json({ ok: true });
   } catch (err) {
@@ -98,10 +112,13 @@ export async function PATCH(
 }
 
 export async function DELETE(
-  _request: Request,
+  request: Request,
   { params }: { params: Promise<{ userId: string }> },
 ) {
   try {
+    if (!hasTrustedRequestOrigin(request)) {
+      return NextResponse.json({ error: t("common.forbidden") }, { status: 403 });
+    }
     const ctx = await requireRole("admin");
 
     const limit = checkRateLimit(
@@ -112,11 +129,16 @@ export async function DELETE(
 
     const { userId } = await params;
 
-    const { data, error } = await ctx.supabase.rpc("remove_account_member", {
-      p_user_id: userId,
-    });
-
-    if (error) return rpcErrorToResponse(error);
+    let data: string | undefined;
+    try {
+      const result = await getAuthPool().query<{ remove_account_member: string }>(
+        "SELECT app.remove_account_member($1::uuid, $2::uuid)",
+        [ctx.userId, userId],
+      );
+      data = result.rows[0]?.remove_account_member;
+    } catch (error) {
+      return databaseErrorResponse(error);
+    }
 
     return NextResponse.json({ ok: true, newPersonalAccountId: data });
   } catch (err) {

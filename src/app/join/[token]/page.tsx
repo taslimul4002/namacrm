@@ -52,7 +52,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
-import { createClient } from '@/lib/supabase/client';
+import { authClient } from '@/lib/auth/client';
 import {
   RETRYABLE_PEEK_FAIL_REASONS,
   toPeekResult,
@@ -83,9 +83,8 @@ export default function JoinPage() {
   const tRoles = useTranslations('Settings.roles');
 
   const [peek, setPeek] = useState<PeekResult | null>(null);
-  // Local auth probe — the AuthProvider lives inside the (dashboard)
-  // route group, so it doesn't reach this page. We hit Supabase
-  // directly the same way `/login` and `/signup` do.
+  // The AuthProvider lives inside the dashboard route group, so it
+  // does not reach this page.
   const [authedUserId, setAuthedUserId] = useState<string | null | undefined>(
     undefined, // undefined = unknown / still loading; null = signed out
   );
@@ -108,14 +107,14 @@ export default function JoinPage() {
         fetch(`/api/invitations/${encodeURIComponent(token)}/peek`, {
           cache: 'no-store',
         }),
-        createClient().auth.getUser(),
+        authClient.getSession(),
       ]);
       const peekBody = toPeekResult(
         peekRes.status,
         await peekRes.json().catch(() => null),
       );
       setPeek(peekBody);
-      setAuthedUserId(authRes.data.user?.id ?? null);
+      setAuthedUserId(authRes.data?.user?.id ?? null);
     } catch (err) {
       console.error('[join] peek error:', err);
       setPeek({ ok: false, reason: 'server_error' });
@@ -136,7 +135,7 @@ export default function JoinPage() {
           fetch(`/api/invitations/${encodeURIComponent(token)}/peek`, {
             cache: 'no-store',
           }),
-          createClient().auth.getUser(),
+          authClient.getSession(),
         ]);
         const peekBody = toPeekResult(
           peekRes.status,
@@ -144,7 +143,7 @@ export default function JoinPage() {
         );
         if (cancelled) return;
         setPeek(peekBody);
-        setAuthedUserId(authRes.data.user?.id ?? null);
+        setAuthedUserId(authRes.data?.user?.id ?? null);
       } catch (err) {
         console.error('[join] peek error:', err);
         if (cancelled) return;
@@ -183,8 +182,8 @@ export default function JoinPage() {
         return;
       }
       toast.success(t('welcome'));
-      // Full reload (not router.push) so AuthProvider re-fetches
-      // the profile with the new account_id and account_role.
+      // Reload so the server and account context observe the new membership.
+      // eslint-disable-next-line @next/next/no-location-assign-relative-destination -- refresh the server session and account context after redemption
       window.location.href = '/dashboard';
     } catch (err) {
       console.error('[join] redeem error:', err);
@@ -196,7 +195,7 @@ export default function JoinPage() {
   const handleSignOutAndRetry = useCallback(async () => {
     setSigningOut(true);
     try {
-      await createClient().auth.signOut();
+      await authClient.signOut();
       // Hard reload so the new auth state propagates everywhere
       // (middleware, AuthProvider). Preserves the invite token in
       // the URL so the rebuilt page renders the signed-out CTA path.
@@ -310,6 +309,7 @@ export default function JoinPage() {
             </span>
           ),
         })}
+        <span className="mt-1 block">{t('invitedEmail', { email: peek.email })}</span>
       </CardDescription>
     </CardHeader>
   );

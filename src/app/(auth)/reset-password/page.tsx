@@ -3,22 +3,20 @@
 // ============================================================
 // /reset-password — the form the password-reset email leads to.
 //
-// The emailed link lands on /auth/callback, which exchanges it for a
-// session and 303s here. So on arrival the visitor either has a
-// recovery session (show the form) or doesn't (the link was spent,
-// expired, or opened in a browser without the PKCE verifier cookie —
-// say so, with a way to request a new one). Bouncing to /login with
-// no explanation was the locked-out experience issue #592 describes.
+// Better Auth puts the one-time reset token in this page's query string.
+// Keep the expired state reachable without a session so the visitor can
+// request a replacement link.
 //
 // Not gated by the middleware on purpose: the "expired" state must be
 // reachable signed-out, and a signed-in visitor must not be redirected
 // away from the very page they need.
 // ============================================================
 
-import { useEffect, useState } from "react";
+import { Suspense, useEffect, useState } from "react";
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import { useTranslations } from "next-intl";
-import { createClient } from "@/lib/supabase/client";
+import { authClient } from "@/lib/auth/client";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -34,8 +32,17 @@ import { CheckCircle, KeyRound, Loader2, MailX } from "lucide-react";
 type Status = "checking" | "ready" | "expired" | "done";
 
 export default function ResetPasswordPage() {
+  return (
+    <Suspense fallback={null}>
+      <ResetPasswordPageInner />
+    </Suspense>
+  );
+}
+
+function ResetPasswordPageInner() {
+  const searchParams = useSearchParams();
+  const token = searchParams.get("token");
   const t = useTranslations("ResetPasswordPage");
-  const supabase = createClient();
 
   const [status, setStatus] = useState<Status>("checking");
   const [password, setPassword] = useState("");
@@ -44,40 +51,46 @@ export default function ResetPasswordPage() {
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
-    let cancelled = false;
-    // The callback wrote the session cookies server-side; the browser
-    // client reads them here. No user → the link didn't yield a session.
-    supabase.auth.getUser().then(({ data: { user } }) => {
-      if (!cancelled) setStatus(user ? "ready" : "expired");
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [supabase]);
+    setStatus(token ? "ready" : "expired");
+  }, [token]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+    if (!token) {
+      setStatus("expired");
+      return;
+    }
 
     if (password !== confirmPassword) {
       setError(t("passwordsMismatch"));
       return;
     }
-    // Same floor as /signup.
-    if (password.length < 6) {
+    if (password.length < 8 || password.length > 128) {
       setError(t("passwordTooShort"));
       return;
     }
 
     setSaving(true);
-    const { error } = await supabase.auth.updateUser({ password });
-    setSaving(false);
+    try {
+      const { error } = await authClient.resetPassword({
+        newPassword: password,
+        token,
+      });
 
-    if (error) {
-      setError(error.message);
-      return;
+      if (error) {
+        setError(error.message ?? t("updateFailed"));
+        return;
+      }
+      setStatus("done");
+    } catch (cause) {
+      console.error("[ResetPasswordPage] password reset failed", {
+        name: cause instanceof Error ? cause.name : "UnknownError",
+      });
+      setError(t("updateFailed"));
+    } finally {
+      setSaving(false);
     }
-    setStatus("done");
   };
 
   if (status === "checking") {
@@ -142,19 +155,11 @@ export default function ResetPasswordPage() {
             </CardDescription>
           </CardHeader>
           <CardContent>
-            <Button
-              className="h-10 w-full bg-primary text-primary-foreground hover:bg-primary/90"
-              onClick={() => {
-                // Full-page navigation, like /login: the middleware
-                // gating /dashboard must see the session cookies on a
-                // fresh top-level request, which a soft router.push
-                // can race (issue #365).
-                // eslint-disable-next-line @next/next/no-location-assign-relative-destination -- deliberate full reload so the auth cookies reach the middleware
-                window.location.href = "/dashboard";
-              }}
-            >
-              {t("continueToDashboard")}
-            </Button>
+            <Link href="/login">
+              <Button className="h-10 w-full bg-primary text-primary-foreground hover:bg-primary/90">
+                {t("backToSignIn")}
+              </Button>
+            </Link>
           </CardContent>
         </Card>
       </div>
@@ -192,6 +197,8 @@ export default function ResetPasswordPage() {
                 placeholder={t("passwordPlaceholder")}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
+                minLength={8}
+                maxLength={128}
                 required
                 className="border-border bg-muted text-foreground placeholder:text-muted-foreground focus-visible:border-primary focus-visible:ring-primary/20"
               />
@@ -208,6 +215,8 @@ export default function ResetPasswordPage() {
                 placeholder={t("confirmPasswordPlaceholder")}
                 value={confirmPassword}
                 onChange={(e) => setConfirmPassword(e.target.value)}
+                minLength={8}
+                maxLength={128}
                 required
                 className="border-border bg-muted text-foreground placeholder:text-muted-foreground focus-visible:border-primary focus-visible:ring-primary/20"
               />

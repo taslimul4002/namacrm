@@ -36,6 +36,7 @@
     "typecheck": "tsc --noEmit",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
+    "auth:bootstrap": "tsx scripts/bootstrap-owner.ts",
     "test": "vitest run",
     "test:watch": "vitest"
   },
@@ -45,6 +46,7 @@
     "@dnd-kit/core": "^6.3.1",
     "@dnd-kit/sortable": "^10.0.0",
     "@dnd-kit/utilities": "^3.2.2",
+    "better-auth": "^1.7.29",
     "@supabase/ssr": "^0.12.7",
     "@supabase/supabase-js": "^2.119.0",
     "@xyflow/react": "^12.12.0",
@@ -56,7 +58,9 @@
     "lucide-react": "^1.70.0",
     "next": "16.3.8",
     "next-intl": "^4.14.9",
+    "nodemailer": "^10.6.2",
     "opus-recorder": "^8.0.5",
+    "pg": "^8.23.1",
     "react": "19.2.4",
     "react-dom": "19.2.4",
     "recharts": "^3.10.1",
@@ -68,6 +72,8 @@
   "devDependencies": {
     "@tailwindcss/postcss": "^4",
     "@types/node": "^26",
+    "@types/nodemailer": "^8.0.2",
+    "@types/pg": "^8.23.1",
     "@types/react": "^19",
     "@types/react-dom": "^19",
     "eslint": "^9",
@@ -75,6 +81,7 @@
     "prettier": "^3.10.1",
     "prettier-plugin-tailwindcss": "^0.8.1",
     "tailwindcss": "^4",
+    "tsx": "^4.20.6",
     "typescript": "^6",
     "vitest": "^5.1.0"
   },

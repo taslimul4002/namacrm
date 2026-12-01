@@ -16,6 +16,8 @@
 import { NextResponse } from "next/server";
 
 import { requireRole, toErrorResponse } from "@/lib/auth/account";
+import { hasTrustedRequestOrigin } from "@/lib/auth/origin";
+import { getAuthPool } from "@/lib/postgres/auth-pool";
 import {
   checkRateLimit,
   rateLimitResponse,
@@ -26,10 +28,14 @@ import { getT } from "@/lib/i18n/translate";
 const t = getT("Api");
 
 export async function DELETE(
-  _request: Request,
+  request: Request,
   { params }: { params: Promise<{ id: string }> },
 ) {
   try {
+    if (!hasTrustedRequestOrigin(request)) {
+      return NextResponse.json({ error: t("common.forbidden") }, { status: 403 });
+    }
+
     const ctx = await requireRole("admin");
 
     const limit = checkRateLimit(
@@ -40,29 +46,12 @@ export async function DELETE(
 
     const { id } = await params;
 
-    // No `eq('account_id', ctx.accountId)` — the RLS policy
-    // (`is_account_member(account_id, 'admin')`) already scopes
-    // the DELETE to invites in the caller's account. Adding the
-    // filter would be redundant; omitting it surfaces a
-    // cross-account attempt as a silent 0-row delete (which is
-    // exactly what we want for a revocation endpoint).
-    const { error, count } = await ctx.supabase
-      .from("account_invitations")
-      .delete({ count: "exact" })
-      .eq("id", id);
+    const { rows } = await getAuthPool().query<{ revoked: boolean }>(
+      `SELECT app.revoke_account_invitation($1::uuid, $2::uuid) AS revoked`,
+      [ctx.userId, id],
+    );
 
-    if (error) {
-      console.error("[DELETE /api/account/invitations/[id]] error:", error);
-      return NextResponse.json(
-        { error: t('account.invitations.revokeFailed') },
-        { status: 500 },
-      );
-    }
-
-    if (count === 0) {
-      // Either the id doesn't exist or RLS hid it (different
-      // account). 404 either way — surfacing "exists but not
-      // yours" would leak existence.
+    if (!rows[0]?.revoked) {
       return NextResponse.json(
         { error: t('account.invitations.notFound') },
         { status: 404 },

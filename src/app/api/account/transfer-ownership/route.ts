@@ -7,7 +7,7 @@
 //   - updates accounts.owner_user_id
 //
 // The atomic part lives in the `transfer_account_ownership`
-// SECURITY DEFINER RPC (migration 018). This route just validates
+// SECURITY DEFINER function (migration 0002). This route validates
 // shape and forwards.
 //
 // Why a separate endpoint instead of PATCH /members/[userId]?
@@ -19,9 +19,10 @@
 // ============================================================
 
 import { NextResponse } from "next/server";
-import type { PostgrestError } from "@supabase/supabase-js";
 
 import { requireRole, toErrorResponse } from "@/lib/auth/account";
+import { hasTrustedRequestOrigin } from "@/lib/auth/origin";
+import { getAuthPool } from "@/lib/postgres/auth-pool";
 import {
   checkRateLimit,
   rateLimitResponse,
@@ -31,14 +32,22 @@ import { getT } from "@/lib/i18n/translate";
 
 const t = getT("Api");
 
-function rpcErrorToResponse(err: PostgrestError): NextResponse {
-  if (err.code === "42501") {
-    return NextResponse.json({ error: err.message }, { status: 403 });
+function databaseErrorResponse(error: unknown): NextResponse {
+  const code =
+    typeof error === "object" && error !== null && "code" in error
+      ? error.code
+      : undefined;
+  const message = error instanceof Error ? error.message : "";
+  if (code === "42501") {
+    return NextResponse.json({ error: message }, { status: 403 });
   }
-  if (err.code === "22023") {
-    return NextResponse.json({ error: err.message }, { status: 400 });
+  if (code === "22023" || code === "22P02") {
+    return NextResponse.json({ error: message || t('account.transferFailed') }, { status: 400 });
   }
-  console.error("[transfer-ownership] unexpected RPC error:", err);
+  console.error("[transfer-ownership] database error:", {
+    name: error instanceof Error ? error.name : "UnknownError",
+    code,
+  });
   return NextResponse.json(
     { error: t('account.transferFailed') },
     { status: 500 },
@@ -57,6 +66,9 @@ function looksLikeUuid(v: unknown): v is string {
 
 export async function POST(request: Request) {
   try {
+    if (!hasTrustedRequestOrigin(request)) {
+      return NextResponse.json({ error: t("common.forbidden") }, { status: 403 });
+    }
     // `requireRole('owner')` is belt-and-braces — the RPC checks
     // this too, but failing fast here saves a Supabase round trip
     // on the obvious "admin trying to transfer" case.
@@ -84,11 +96,14 @@ export async function POST(request: Request) {
       );
     }
 
-    const { error } = await ctx.supabase.rpc("transfer_account_ownership", {
-      p_new_owner_user_id: newOwnerUserId,
-    });
-
-    if (error) return rpcErrorToResponse(error);
+    try {
+      await getAuthPool().query(
+        "SELECT app.transfer_account_ownership($1::uuid, $2::uuid)",
+        [ctx.userId, newOwnerUserId],
+      );
+    } catch (error) {
+      return databaseErrorResponse(error);
+    }
 
     return NextResponse.json({ ok: true });
   } catch (err) {

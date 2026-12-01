@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 let callerRole = 'admin'
 let signedIn = true
@@ -81,15 +81,54 @@ vi.mock('@/lib/supabase/server', () => ({
 const serviceRole = vi.hoisted(() => ({ lookups: 0 }))
 
 vi.mock('@supabase/supabase-js', () => ({
-  createClient: vi.fn(() => ({
-    from: vi.fn(() => {
-      serviceRole.lookups += 1
-      const b: Record<string, unknown> = {}
-      for (const m of ['select', 'eq', 'neq']) b[m] = vi.fn(() => b)
-      b.maybeSingle = vi.fn(async () => ({ data: null, error: null }))
-      return b
+  createClient: vi.fn((_url: string, _key: string, options?: unknown) =>
+    options
+      ? supabaseMock
+      : {
+          from: vi.fn(() => {
+            serviceRole.lookups += 1
+            const b: Record<string, unknown> = {}
+            for (const m of ['select', 'eq', 'neq']) b[m] = vi.fn(() => b)
+            b.maybeSingle = vi.fn(async () => ({ data: null, error: null }))
+            return b
+          }),
+        },
+  ),
+}))
+
+vi.mock('@/lib/auth/server', () => ({
+  getAuth: () => ({
+    api: {
+      getSession: async () =>
+        signedIn
+          ? {
+              user: {
+                id: 'user-1',
+                email: 'user@example.test',
+                name: 'User',
+                image: null,
+                createdAt: new Date('2026-01-01T00:00:00.000Z'),
+              },
+            }
+          : null,
+    },
+  }),
+}))
+vi.mock('@/lib/postgres/auth-pool', () => ({
+  getAuthPool: () => ({
+    query: async () => ({
+      rows: [
+        {
+          account_id: 'acct-1',
+          account_name: 'Acme',
+          account_role: callerRole,
+        },
+      ],
     }),
-  })),
+  }),
+}))
+vi.mock('next/headers', () => ({
+  headers: async () => new Headers(),
 }))
 
 vi.mock('@/lib/whatsapp/encryption', () => ({
@@ -137,6 +176,8 @@ function metaCallCount() {
 
 beforeEach(() => {
   __resetRateLimitForTests()
+  vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', 'https://db.example.test')
+  vi.stubEnv('NEXT_PUBLIC_SUPABASE_ANON_KEY', 'anon-test-key')
   callerRole = 'admin'
   signedIn = true
   storedConfig = null
@@ -145,6 +186,10 @@ beforeEach(() => {
   configDeletes = 0
   serviceRole.lookups = 0
   supabaseMock = makeSupabaseMock()
+})
+
+afterEach(() => {
+  vi.unstubAllEnvs()
   for (const fn of Object.values(meta)) fn.mockClear()
 })
 

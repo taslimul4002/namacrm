@@ -16,10 +16,8 @@ import { NextResponse } from "next/server";
 
 import { getCurrentAccount, toErrorResponse } from "@/lib/auth/account";
 import { canManageMembers, isAccountRole } from "@/lib/auth/roles";
+import { getAuthPool } from "@/lib/postgres/auth-pool";
 import type { AccountMember } from "@/types";
-import { getT } from "@/lib/i18n/translate";
-
-const t = getT("Api");
 
 interface ProfileRow {
   user_id: string;
@@ -33,26 +31,14 @@ interface ProfileRow {
 export async function GET() {
   try {
     const ctx = await getCurrentAccount();
-
-    // RLS on profiles allows reading any row whose account matches
-    // the caller's, so this query is naturally account-scoped.
-    const { data, error } = await ctx.supabase
-      .from("profiles")
-      .select("user_id, full_name, email, avatar_url, account_role, created_at")
-      .eq("account_id", ctx.accountId)
-      .order("created_at", { ascending: true });
-
-    if (error) {
-      console.error("[GET /api/account/members] fetch error:", error);
-      return NextResponse.json(
-        { error: t('account.members.loadFailed') },
-        { status: 500 },
-      );
-    }
+    const { rows } = await getAuthPool().query<ProfileRow>(
+      "SELECT * FROM app.list_account_members($1::uuid)",
+      [ctx.userId],
+    );
 
     const canSeeEmails = canManageMembers(ctx.role);
 
-    const members: AccountMember[] = (data as ProfileRow[]).flatMap((row) => {
+    const members: AccountMember[] = rows.flatMap((row) => {
       // Defensive: the DB enum should never let an unknown role
       // through, but if a migration ever broadens the enum without
       // updating TS, skip the row rather than crash the page.

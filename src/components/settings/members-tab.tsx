@@ -87,6 +87,7 @@ interface Member {
 
 interface Invitation {
   id: string;
+  email: string;
   role: 'admin' | 'agent' | 'viewer';
   label: string | null;
   created_at: string;
@@ -485,11 +486,6 @@ export function MembersTab() {
               {invitations.length}
             </Badge>
           </div>
-          {/* P10 — make the no-resend design explicit. Admins were
-              confused why the pending list shows roles + expiry but
-              no "copy link again" button. Stating the constraint up
-              front (rather than letting the user discover it by
-              looking for a button) keeps it from feeling like a bug. */}
           {invitations.length > 0 ? (
             <p className="mb-3 text-xs text-muted-foreground">
               {t('inviteHint')}
@@ -523,7 +519,7 @@ export function MembersTab() {
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-2">
                           <span className="text-sm font-medium text-foreground">
-                            {inv.label || t('untitledInvite')}
+                            {inv.email}
                           </span>
                           <span
                             className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-medium ${inviteRoleMeta.className}`}
@@ -532,6 +528,11 @@ export function MembersTab() {
                             {tRoles(inv.role)}
                           </span>
                         </div>
+                        {inv.label ? (
+                          <p className="mt-0.5 text-xs text-muted-foreground">
+                            {inv.label}
+                          </p>
+                        ) : null}
                         <p className="mt-0.5 text-xs text-muted-foreground">
                           {t('created', { date: fmtDate(inv.created_at) })} · {fmtExpiresIn(inv.expires_at, t)}
                         </p>

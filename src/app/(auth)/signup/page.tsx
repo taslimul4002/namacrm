@@ -1,24 +1,25 @@
-"use client";
+'use client';
 
-import { Suspense, useState } from "react";
-import Link from "next/link";
-import { useSearchParams } from "next/navigation";
-import { useTranslations } from "next-intl";
-import { createClient } from "@/lib/supabase/client";
-import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
+import { Suspense, useEffect, useState } from 'react';
+import Link from 'next/link';
+import { useSearchParams } from 'next/navigation';
+import { useTranslations } from 'next-intl';
+import { CheckCircle, Mail, MessageSquare, UsersRound } from 'lucide-react';
+
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
 import {
   Card,
   CardContent,
   CardDescription,
   CardHeader,
   CardTitle,
-} from "@/components/ui/card";
-import { MessageSquare, CheckCircle, UsersRound } from "lucide-react";
+} from '@/components/ui/card';
+import { toPeekResult, type PeekOk } from '@/lib/auth/peek-result';
 
-// `useSearchParams` opts the component out of static prerendering
-// unless wrapped in Suspense — same pattern as /login.
+type PageState = 'loading' | 'ready' | 'invalid' | 'needs-invite' | 'done';
+
 export default function SignupPage() {
   return (
     <Suspense fallback={null}>
@@ -29,132 +30,176 @@ export default function SignupPage() {
 
 function SignupPageInner() {
   const searchParams = useSearchParams();
-  // When the user lands here from `/join/<token>` we carry the
-  // invite token in the query so it survives the signup → email
-  // verification → redirect round-trip. `emailRedirectTo` below
-  // sends the verified user to /join/<token> so they land on the
-  // redeem step instead of being dropped on /dashboard.
-  const inviteToken = searchParams.get("invite");
-  const t = useTranslations("SignupPage");
-
-  const [fullName, setFullName] = useState("");
-  const [email, setEmail] = useState("");
-  const [password, setPassword] = useState("");
-  const [confirmPassword, setConfirmPassword] = useState("");
+  const token = searchParams.get('invite');
+  const t = useTranslations('SignupPage');
+  const [invitation, setInvitation] = useState<PeekOk | null>(null);
+  const [state, setState] = useState<PageState>(
+    token ? 'loading' : 'needs-invite'
+  );
+  const [fullName, setFullName] = useState('');
+  const [password, setPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
-  const [success, setSuccess] = useState(false);
-  const supabase = createClient();
 
-  const handleSignup = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setError(null);
-
-    if (password !== confirmPassword) {
-      setError(t("passwordsMismatch"));
+  useEffect(() => {
+    if (!token) {
+      setState('needs-invite');
       return;
     }
 
-    if (password.length < 6) {
-      setError(t("passwordTooShort"));
+    let cancelled = false;
+    fetch(`/api/invitations/${encodeURIComponent(token)}/peek`, {
+      cache: 'no-store',
+    })
+      .then(async (response) =>
+        toPeekResult(response.status, await response.json().catch(() => null))
+      )
+      .then((result) => {
+        if (cancelled) return;
+        if (!result.ok) {
+          setState('invalid');
+          return;
+        }
+        setInvitation(result);
+        setState('ready');
+      })
+      .catch((cause: unknown) => {
+        console.error('[SignupPage] invitation lookup failed', {
+          name: cause instanceof Error ? cause.name : 'UnknownError',
+        });
+        if (!cancelled) setState('invalid');
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [token]);
+
+  const handleSignup = async (event: React.FormEvent) => {
+    event.preventDefault();
+    setError(null);
+    if (!token || !invitation) return;
+    if (password !== confirmPassword) {
+      setError(t('passwordsMismatch'));
+      return;
+    }
+    if (password.length < 8 || password.length > 128) {
+      setError(t('passwordTooShort'));
       return;
     }
 
     setLoading(true);
-
-    // Always name our own origin as the place the confirmation link
-    // returns to. Previously this was left unset unless an invite was
-    // involved, so Supabase fell back to its Site URL — which on a
-    // freshly-created or self-hosted project is `http://localhost:3000`
-    // (issue #595) — and even when the Site URL was right the link
-    // landed on `/` with an unexchanged `?code=`, so the user had to
-    // sign in again after verifying. /auth/callback exchanges the link
-    // for a session and forwards to `next` (issue #592). Supabase still
-    // has to allow this origin under Authentication → URL Configuration
-    // → Redirect URLs; see docs/auth-emails.md.
-    const next = inviteToken
-      ? `/join/${encodeURIComponent(inviteToken)}`
-      : "/dashboard";
-    const emailRedirectTo = `${window.location.origin}/auth/callback?next=${encodeURIComponent(next)}`;
-
-    const { error } = await supabase.auth.signUp({
-      email,
-      password,
-      options: {
-        data: {
-          full_name: fullName,
-        },
-        emailRedirectTo,
-      },
-    });
-
-    if (error) {
-      setError(error.message);
+    try {
+      const response = await fetch(
+        `/api/invitations/${encodeURIComponent(token)}/accept`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name: fullName, password }),
+        }
+      );
+      if (!response.ok) {
+        const payload = (await response.json().catch(() => null)) as {
+          error?: string;
+        } | null;
+        setError(payload?.error || t('signupFailed'));
+        return;
+      }
+      setState('done');
+    } catch (cause) {
+      console.error('[SignupPage] invitation acceptance failed', {
+        name: cause instanceof Error ? cause.name : 'UnknownError',
+      });
+      setError(t('signupFailed'));
+    } finally {
       setLoading(false);
-      return;
     }
-
-    setSuccess(true);
-    setLoading(false);
   };
 
-  if (success) {
+  const linkToLogin = (
+    <Link href="/login">
+      <Button
+        variant="outline"
+        className="border-border text-muted-foreground hover:bg-muted hover:text-foreground w-full"
+      >
+        {t('backToSignIn')}
+      </Button>
+    </Link>
+  );
+
+  if (state === 'loading') {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-background px-4">
-        <Card className="w-full max-w-md border-border bg-card">
+      <div className="bg-background flex min-h-screen items-center justify-center px-4">
+        <p className="text-muted-foreground text-sm">
+          {t('checkingInvitation')}
+        </p>
+      </div>
+    );
+  }
+
+  if (state === 'done') {
+    return (
+      <div className="bg-background flex min-h-screen items-center justify-center px-4">
+        <Card className="border-border bg-card w-full max-w-md">
           <CardHeader className="items-center text-center">
-            <div className="mb-2 flex h-12 w-12 items-center justify-center rounded-xl bg-primary/10">
-              <CheckCircle className="h-6 w-6 text-primary" />
+            <div className="bg-primary/10 mb-2 flex h-12 w-12 items-center justify-center rounded-xl">
+              <CheckCircle className="text-primary h-6 w-6" />
             </div>
-            <CardTitle className="text-xl text-foreground">
-              {t("checkEmailTitle")}
+            <CardTitle className="text-foreground text-xl">
+              {t('accountCreatedTitle')}
             </CardTitle>
             <CardDescription className="text-muted-foreground">
-              {t.rich("checkEmailDesc", {
-                email,
-                strong: (chunks) => (
-                  <span className="text-foreground">{chunks}</span>
-                ),
-              })}
+              {t('accountCreatedDesc')}
             </CardDescription>
           </CardHeader>
-          <CardContent>
-            <Link
-              href={
-                inviteToken
-                  ? `/login?invite=${encodeURIComponent(inviteToken)}`
-                  : "/login"
-              }
-            >
-              <Button
-                variant="outline"
-                className="w-full border-border text-muted-foreground hover:bg-muted hover:text-foreground"
-              >
-                {t("backToSignIn")}
-              </Button>
-            </Link>
-          </CardContent>
+          <CardContent>{linkToLogin}</CardContent>
+        </Card>
+      </div>
+    );
+  }
+
+  if (state === 'needs-invite' || state === 'invalid') {
+    return (
+      <div className="bg-background flex min-h-screen items-center justify-center px-4">
+        <Card className="border-border bg-card w-full max-w-md">
+          <CardHeader className="items-center text-center">
+            <div className="bg-primary/10 mb-2 flex h-12 w-12 items-center justify-center rounded-xl">
+              <Mail className="text-primary h-6 w-6" />
+            </div>
+            <CardTitle className="text-foreground text-xl">
+              {state === 'needs-invite'
+                ? t('inviteRequiredTitle')
+                : t('invalidInvitationTitle')}
+            </CardTitle>
+            <CardDescription className="text-muted-foreground">
+              {state === 'needs-invite'
+                ? t('inviteRequiredDesc')
+                : t('invalidInvitationDesc')}
+            </CardDescription>
+          </CardHeader>
+          <CardContent>{linkToLogin}</CardContent>
         </Card>
       </div>
     );
   }
 
   return (
-    <div className="flex min-h-screen items-center justify-center bg-background px-4">
-      <Card className="w-full max-w-md border-border bg-card">
+    <div className="bg-background flex min-h-screen items-center justify-center px-4">
+      <Card className="border-border bg-card w-full max-w-md">
         <CardHeader className="items-center text-center">
-          <div className="mb-2 flex h-12 w-12 items-center justify-center rounded-xl bg-primary/10">
-            {inviteToken ? (
-              <UsersRound className="h-6 w-6 text-primary" />
+          <div className="bg-primary/10 mb-2 flex h-12 w-12 items-center justify-center rounded-xl">
+            {invitation ? (
+              <UsersRound className="text-primary h-6 w-6" />
             ) : (
-              <MessageSquare className="h-6 w-6 text-primary" />
+              <MessageSquare className="text-primary h-6 w-6" />
             )}
           </div>
-          <CardTitle className="text-xl text-foreground">
-            {inviteToken ? t("titleJoin") : t("title")}
+          <CardTitle className="text-foreground text-xl">
+            {t('titleJoin')}
           </CardTitle>
           <CardDescription className="text-muted-foreground">
-            {inviteToken ? t("descJoin") : t("desc")}
+            {t('descJoin')}
           </CardDescription>
         </CardHeader>
         <CardContent>
@@ -167,84 +212,82 @@ function SignupPageInner() {
 
             <div className="flex flex-col gap-2">
               <Label htmlFor="fullName" className="text-muted-foreground">
-                {t("fullNameLabel")}
+                {t('fullNameLabel')}
               </Label>
               <Input
                 id="fullName"
                 type="text"
-                placeholder={t("fullNamePlaceholder")}
                 value={fullName}
-                onChange={(e) => setFullName(e.target.value)}
+                onChange={(event) => setFullName(event.target.value)}
+                maxLength={120}
                 required
-                className="border-border bg-muted text-foreground placeholder:text-muted-foreground focus-visible:border-primary focus-visible:ring-primary/20"
               />
             </div>
 
             <div className="flex flex-col gap-2">
               <Label htmlFor="email" className="text-muted-foreground">
-                {t("emailLabel")}
+                {t('emailLabel')}
               </Label>
               <Input
                 id="email"
                 type="email"
-                placeholder={t("emailPlaceholder")}
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
+                value={invitation?.email ?? ''}
+                readOnly
                 required
-                className="border-border bg-muted text-foreground placeholder:text-muted-foreground focus-visible:border-primary focus-visible:ring-primary/20"
               />
             </div>
 
             <div className="flex flex-col gap-2">
               <Label htmlFor="password" className="text-muted-foreground">
-                {t("passwordLabel")}
+                {t('passwordLabel')}
               </Label>
               <Input
                 id="password"
                 type="password"
-                placeholder={t("passwordPlaceholder")}
+                autoComplete="new-password"
                 value={password}
-                onChange={(e) => setPassword(e.target.value)}
+                onChange={(event) => setPassword(event.target.value)}
+                minLength={8}
+                maxLength={128}
                 required
-                className="border-border bg-muted text-foreground placeholder:text-muted-foreground focus-visible:border-primary focus-visible:ring-primary/20"
               />
             </div>
 
             <div className="flex flex-col gap-2">
-              <Label htmlFor="confirmPassword" className="text-muted-foreground">
-                {t("confirmPasswordLabel")}
+              <Label
+                htmlFor="confirmPassword"
+                className="text-muted-foreground"
+              >
+                {t('confirmPasswordLabel')}
               </Label>
               <Input
                 id="confirmPassword"
                 type="password"
-                placeholder={t("confirmPasswordPlaceholder")}
+                autoComplete="new-password"
                 value={confirmPassword}
-                onChange={(e) => setConfirmPassword(e.target.value)}
+                onChange={(event) => setConfirmPassword(event.target.value)}
+                minLength={8}
+                maxLength={128}
                 required
-                className="border-border bg-muted text-foreground placeholder:text-muted-foreground focus-visible:border-primary focus-visible:ring-primary/20"
               />
             </div>
 
             <Button
               type="submit"
-              disabled={loading}
-              className="mt-2 h-10 w-full bg-primary text-primary-foreground hover:bg-primary/90 disabled:opacity-50"
+              disabled={loading || state !== 'ready'}
+              className="bg-primary text-primary-foreground hover:bg-primary/90 mt-2 h-10 w-full disabled:opacity-50"
             >
-              {loading ? t("creating") : t("submit")}
+              {loading ? t('creating') : t('submit')}
             </Button>
           </form>
 
-          <p className="mt-6 text-center text-sm text-muted-foreground">
-            {t("haveAccount")}{" "}
+          <p className="text-muted-foreground mt-6 text-center text-sm">
+            {t('haveAccount')}{' '}
             <Link
-              href={
-                inviteToken
-                  ? `/login?invite=${encodeURIComponent(inviteToken)}`
-                  : "/login"
-              }
+              href={`/login?invite=${encodeURIComponent(token ?? '')}`}
               className="text-primary hover:text-primary/80"
             >
-              {t("signIn")}
+              {t('signIn')}
             </Link>
           </p>
         </CardContent>

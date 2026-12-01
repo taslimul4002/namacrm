@@ -62,6 +62,41 @@ vi.mock('@/lib/supabase/server', () => ({
   createClient: vi.fn(async () => supabaseMock),
 }))
 
+vi.mock('@supabase/supabase-js', () => ({
+  createClient: vi.fn(() => supabaseMock),
+}))
+vi.mock('@/lib/auth/server', () => ({
+  getAuth: () => ({
+    api: {
+      getSession: async () => ({
+        user: {
+          id: 'user-1',
+          email: 'user@example.test',
+          name: 'User',
+          image: null,
+          createdAt: new Date('2026-01-01T00:00:00.000Z'),
+        },
+      }),
+    },
+  }),
+}))
+vi.mock('@/lib/postgres/auth-pool', () => ({
+  getAuthPool: () => ({
+    query: async () => ({
+      rows: [
+        {
+          account_id: 'acct-1',
+          account_name: 'Acme',
+          account_role: 'admin',
+        },
+      ],
+    }),
+  }),
+}))
+vi.mock('next/headers', () => ({
+  headers: async () => new Headers(),
+}))
+
 const submitMessageTemplate = vi.fn()
 
 vi.mock('@/lib/whatsapp/meta-api', () => ({
@@ -91,6 +126,8 @@ function submit() {
 }
 
 beforeEach(() => {
+  vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', 'https://db.example.test')
+  vi.stubEnv('NEXT_PUBLIC_SUPABASE_ANON_KEY', 'anon-test-key')
   __resetRateLimitForTests()
   writes.length = 0
   existingTemplate = null

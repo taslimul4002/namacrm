@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 // ---------------------------------------------------------------------------
 // Regression coverage for GHSA-m4fx-g6pr-hrw8 (WACRM-002 / WACRM-003), the
@@ -95,6 +95,41 @@ vi.mock('@/lib/supabase/server', () => ({
   createClient: vi.fn(async () => supabaseMock),
 }))
 
+vi.mock('@supabase/supabase-js', () => ({
+  createClient: vi.fn(() => supabaseMock),
+}))
+vi.mock('@/lib/auth/server', () => ({
+  getAuth: () => ({
+    api: {
+      getSession: async () => ({
+        user: {
+          id: 'user-1',
+          email: 'user@example.test',
+          name: 'User',
+          image: null,
+          createdAt: new Date('2026-01-01T00:00:00.000Z'),
+        },
+      }),
+    },
+  }),
+}))
+vi.mock('@/lib/postgres/auth-pool', () => ({
+  getAuthPool: () => ({
+    query: async () => ({
+      rows: [
+        {
+          account_id: 'acct-1',
+          account_name: 'Acme',
+          account_role: callerRole,
+        },
+      ],
+    }),
+  }),
+}))
+vi.mock('next/headers', () => ({
+  headers: async () => new Headers(),
+}))
+
 vi.mock('@/lib/whatsapp/encryption', () => ({
   decrypt: vi.fn(() => 'plaintext-token'),
   encrypt: vi.fn(() => 'enc-token'),
@@ -134,12 +169,18 @@ function patchTemplate(overrides: Record<string, unknown> = {}) {
 }
 
 beforeEach(() => {
+  vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', 'https://db.example.test')
+  vi.stubEnv('NEXT_PUBLIC_SUPABASE_ANON_KEY', 'anon-test-key')
   __resetRateLimitForTests()
   templateUpdates.length = 0
   templateDeletes = 0
   callerRole = 'admin'
   templateRow = TEMPLATE
   supabaseMock = makeSupabaseMock()
+})
+
+afterEach(() => {
+  vi.unstubAllEnvs()
   meta.editMessageTemplate.mockClear()
   meta.deleteMessageTemplate.mockClear()
 })
