@@ -107,9 +107,12 @@ function DashboardPageInner() {
   }, [range, refresh])
 
   useRealtime({
-    channelName: 'dashboard-overview',
-    onMessageEvent: scheduleRefresh,
-    onConversationEvent: scheduleRefresh,
+    onChange: (event) => {
+      if (event.table === 'messages' || event.table === 'conversations') {
+        scheduleRefresh()
+      }
+    },
+    onReconnect: scheduleRefresh,
   })
 
   const handleRangeChange = useCallback(

@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { useAuth } from "@/hooks/use-auth";
+import { subscribeLiveEvents } from "@/lib/live-events-client";
 
 /**
  * Count of unread notifications for the current user. Used by the
@@ -9,7 +10,10 @@ import { useAuth } from "@/hooks/use-auth";
  */
 export function useUnreadNotifications(): number {
   const { accountId } = useAuth();
-  const [count, setCount] = useState(0);
+  const [snapshot, setSnapshot] = useState<{
+    accountId: string | null;
+    count: number;
+  }>({ accountId: null, count: 0 });
 
   useEffect(() => {
     if (!accountId) return;
@@ -29,7 +33,7 @@ export function useUnreadNotifications(): number {
         ) {
           return;
         }
-        setCount(body.count);
+        setSnapshot({ accountId, count: body.count });
       } catch (error) {
         if (!cancelled) {
           console.error("[notifications] unread count failed", {
@@ -41,16 +45,23 @@ export function useUnreadNotifications(): number {
 
     void loadCount();
     window.addEventListener("notifications:changed", loadCount);
-    const timer = window.setInterval(() => {
-      if (document.visibilityState === "visible") void loadCount();
-    }, 30_000);
+    const unsubscribe = subscribeLiveEvents((event) => {
+      if (
+        event.type === "ready" ||
+        event.type === "reset" ||
+        (event.type === "change" &&
+          event.change.table === "notifications")
+      ) {
+        void loadCount();
+      }
+    });
 
     return () => {
       cancelled = true;
       window.removeEventListener("notifications:changed", loadCount);
-      window.clearInterval(timer);
+      unsubscribe();
     };
   }, [accountId]);
 
-  return accountId ? count : 0;
+  return accountId && snapshot.accountId === accountId ? snapshot.count : 0;
 }

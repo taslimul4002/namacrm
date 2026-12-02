@@ -107,8 +107,8 @@ interface MessageThreadProps {
   onBack?: () => void;
   /**
    * Increment to force the messages + reactions fetch effects to refire.
-   * Parent bumps this on realtime reconnect / tab visibility → visible
-   * so the open thread catches up on any events sent while the WS was
+   * Parent bumps this on live-stream reconnect / tab visibility → visible
+   * so the open thread catches up on any events sent while the stream was
    * disconnected or the tab was throttled. Optional so existing callers
    * keep working.
    */
@@ -116,7 +116,7 @@ interface MessageThreadProps {
   /**
    * Fired by the manual-refresh button in the thread header. The parent
    * typically bumps the same `resyncToken` it controls — this gives the
-   * user a way to force a refetch when they suspect realtime missed an
+   * user a way to force a refetch when they suspect live updates missed an
    * event (or they're impatient). Optional so existing callers keep
    * working; the button is only rendered when this is provided.
    */
@@ -321,8 +321,8 @@ export function MessageThread({
 
   // Store latest callback in a ref so fetchMessages doesn't need to
   // depend on `onMessagesLoaded` — otherwise parent re-renders cause
-  // fetchMessages to change → useEffect re-fires → refetch → realtime
-  // UPDATE on conversations.unread_count → parent re-renders → LOOP.
+  // fetchMessages to change → useEffect re-fires → conversation update
+  // event → parent re-renders → LOOP.
   // The ref is written inside an effect so the mutation doesn't happen
   // during render (React 19 refs rule); consumers only read `.current`
   // inside the async fetch completion, which runs after the render.
@@ -387,8 +387,8 @@ export function MessageThread({
       cancelled = true;
     };
     // `resyncToken` is included so the parent can force a refetch when
-    // the realtime channel reconnects or the tab regains focus —
-    // realtime is best-effort and any message events sent while the WS
+    // the live stream reconnects or the tab regains focus — live updates
+    // are best-effort and any message events sent while the stream
     // was disconnected or throttled are otherwise lost.
   }, [conversationId, resyncToken]);
 
@@ -422,9 +422,8 @@ export function MessageThread({
   }, [conversationId, loadingOlder, messages, onOlderMessagesLoaded, t]);
 
   // Reactions fetch — pulls the current state from the DB. Kept separate
-  // from the channel subscription below so a `resyncToken` bump just
-  // refetches the rows without also tearing down and rebuilding the
-  // realtime channel.
+  // from the shared live stream so a `resyncToken` bump refetches the rows
+  // without also tearing down and rebuilding the connection.
   useEffect(() => {
     if (!conversationId) {
       setReactions([]);
@@ -456,7 +455,7 @@ export function MessageThread({
   // surfaces on the active conversation — covers both (a) opening a
   // conversation that had unread messages and (b) new messages arriving
   // while the user is already viewing the thread (webhook server-bumps
-  // unread_count to N+1; the realtime UPDATE propagates it into the
+  // unread_count to N+1; the conversation update event propagates it into the
   // client, which re-runs this effect and flips it back to 0).
   //
   // Guarding on hasUnread prevents the eq-update loop: once unread_count
@@ -527,9 +526,8 @@ export function MessageThread({
           return;
         }
 
-        // Success — the realtime INSERT event will replace the temp bubble
-        // with the real DB row. If realtime hasn't arrived yet, at least
-        // flip status to 'sent' so the UI stops showing "sending".
+        // The send response replaces the temporary bubble with the saved
+        // message data, without depending on the live stream.
         onUpdateMessage(tempId, confirmedSendUpdate(payload));
       } catch (err) {
         console.error("Failed to send message:", err);
@@ -989,7 +987,7 @@ export function MessageThread({
 
           {/* Manual refresh — forces a refetch of the messages + the
               conversation list (the parent bumps its resyncToken). Useful
-              when realtime missed an event or the agent just wants to be
+              when the live stream missed an event or the agent wants to be
               sure nothing's stale. Only rendered when the parent wires
               up `onRefresh`. */}
           {onRefresh && (

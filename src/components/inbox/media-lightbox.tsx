@@ -35,7 +35,7 @@ import { galleryIndexOf, type MediaGalleryItem } from "@/lib/media/gallery";
  * instead of just re-opening the one that was clicked.
  *
  * `activeId` is a `messages.id`, not an index: the thread's message list is
- * live (realtime inserts, optimistic bubbles being swapped for their real
+ * live (event-driven inserts, optimistic bubbles being swapped for their real
  * rows), so an index would silently start pointing at a different photo.
  */
 

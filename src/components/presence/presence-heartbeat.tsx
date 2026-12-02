@@ -2,15 +2,13 @@
 
 import { useEffect, useRef } from "react";
 
-import { createClient } from "@/lib/supabase/client";
 import { useAuth } from "@/hooks/use-auth";
 import { HEARTBEAT_MS, IDLE_AFTER_MS, type StoredPresence } from "@/lib/presence";
 
 /**
  * PresenceHeartbeat — headless. Mount ONCE per signed-in dashboard tab
  * (in the dashboard shell, below the auth gate). Reports this tab's
- * presence to the `member_presence` table via the `touch_presence` RPC
- * roughly every HEARTBEAT_MS.
+ * presence to the authenticated PostgreSQL API roughly every HEARTBEAT_MS.
  *
  * The client only ever reports 'online' or 'away':
  *   - 'away'   when the tab is hidden, or no user input for IDLE_AFTER_MS
@@ -29,11 +27,10 @@ export function PresenceHeartbeat() {
   useEffect(() => {
     // Hold off until the account is known. Beating during the brief
     // window on a fresh signup — authed but profile/account row not yet
-    // created — would make touch_presence raise "No account for caller"
+    // created — would make the presence API reject the request
     // and log a spurious error. The effect re-runs once accountId lands.
     if (!accountId) return;
 
-    const supabase = createClient();
     let cancelled = false;
     let lastBeatAt = 0;
     lastActivityRef.current = Date.now();
@@ -56,13 +53,23 @@ export function PresenceHeartbeat() {
       const t = Date.now();
       if (t - lastBeatAt < 1_000) return;
       lastBeatAt = t;
-      const { error } = await supabase.rpc("touch_presence", {
-        p_status: currentStatus(),
-      });
-      if (error && !cancelled) {
-        // Non-fatal: presence is best-effort. Log once per failure so a
-        // misconfigured RPC is visible without spamming.
-        console.error("[PresenceHeartbeat] touch_presence failed:", error.message);
+      try {
+        const response = await fetch("/api/account/presence", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ status: currentStatus() }),
+        });
+        if (!response.ok && !cancelled) {
+          console.error(
+            "[PresenceHeartbeat] presence update failed:",
+            response.status,
+          );
+        }
+      } catch (error) {
+        if (!cancelled) {
+          // Non-fatal: presence is best-effort.
+          console.error("[PresenceHeartbeat] presence update failed:", error);
+        }
       }
     };
 

@@ -6,9 +6,9 @@ import type { ContentType, SenderType } from "@/types";
  * browser globals (except the localStorage helpers at the bottom, which
  * guard for SSR) so the rules are unit-testable in the node vitest env.
  *
- * The hook in src/hooks/use-browser-notifications.ts feeds realtime
- * `messages` INSERTs through `shouldNotifyForMessage`, then renders the
- * result of `buildNotificationContent` with `new Notification(...)`.
+ * The hook in src/hooks/use-browser-notifications.ts receives PostgreSQL
+ * message invalidations, fetches the authorized message, then passes it
+ * through `shouldNotifyForMessage` and renders `buildNotificationContent`.
  */
 
 /** localStorage key for the device-scoped opt-in. */

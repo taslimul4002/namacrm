@@ -1,67 +1,73 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
-import { createClient } from "@/lib/supabase/client";
-import { fetchAllPages } from "@/lib/supabase/paged-query";
-import { applyUnreadChange, type UnreadChange } from "@/lib/inbox/unread-set";
+import { useEffect, useState } from "react";
+
+import { useAuth } from "@/hooks/use-auth";
+import { subscribeLiveEvents } from "@/lib/live-events-client";
+import { fetchInboxConversations } from "@/lib/inbox/api";
 
 /**
  * Count of conversations with at least one unread inbound message for
  * the current user. Used by the sidebar to surface a green dot on the
  * Inbox nav entry when the user is elsewhere in the app.
  *
- * Lives on its own realtime channel (distinct from the inbox page's
- * "inbox-realtime") so both can coexist without sharing state.
+ * Refreshes from the authorized PostgreSQL inbox API after live
+ * invalidations; the browser never receives row contents over the stream.
  */
 export function useTotalUnread(): number {
-  const [total, setTotal] = useState(0);
-
-  const unreadIdsRef = useRef<Set<string>>(new Set());
+  const { accountId } = useAuth();
+  const [snapshot, setSnapshot] = useState<{
+    accountId: string | null;
+    total: number;
+  }>({ accountId: null, total: 0 });
 
   useEffect(() => {
-    const supabase = createClient();
     let cancelled = false;
+    let refreshTimer: ReturnType<typeof setTimeout> | undefined;
 
-    // Initial load. RLS scopes this to the signed-in user automatically —
-    // no explicit user_id filter needed here.
-    (async () => {
-      let rows: { id: string }[];
+    const refresh = async () => {
       try {
-        rows = await fetchAllPages<{ id: string }>((from, to) =>
-          supabase
-            .from("conversations")
-            .select("id")
-            .gt("unread_count", 0)
-            .order("id")
-            .range(from, to),
-        );
-      } catch {
-        return;
+        const conversations = await fetchInboxConversations();
+        if (cancelled) return;
+        setSnapshot({
+          accountId,
+          total: conversations.filter((conversation) => conversation.unread_count > 0)
+            .length,
+        });
+      } catch (error) {
+        if (!cancelled) {
+          console.error("[inbox] unread count refresh failed", {
+            name: error instanceof Error ? error.name : "UnknownError",
+          });
+        }
       }
-      if (cancelled) return;
-      const unreadIds = unreadIdsRef.current;
-      for (const row of rows) unreadIds.add(row.id);
-      setTotal(unreadIds.size);
-    })();
+    };
 
-    const channel = supabase
-      .channel("total-unread-realtime")
-      .on(
-        "postgres_changes",
-        { event: "*", schema: "public", table: "conversations" },
-        (payload) => {
-          const unreadIds = unreadIdsRef.current;
-          applyUnreadChange(unreadIds, payload as unknown as UnreadChange);
-          setTotal(unreadIds.size);
-        },
-      )
-      .subscribe();
+    const scheduleRefresh = () => {
+      if (refreshTimer) clearTimeout(refreshTimer);
+      refreshTimer = setTimeout(() => void refresh(), 100);
+    };
+
+    const unsubscribe = accountId
+      ? subscribeLiveEvents((event) => {
+          if (
+            event.type === "ready" ||
+            event.type === "reset" ||
+            (event.type === "change" &&
+              event.change.table === "conversations")
+          ) {
+            scheduleRefresh();
+          }
+        })
+      : undefined;
+    if (accountId) void refresh();
 
     return () => {
       cancelled = true;
-      supabase.removeChannel(channel);
+      if (refreshTimer) clearTimeout(refreshTimer);
+      unsubscribe?.();
     };
-  }, []);
+  }, [accountId]);
 
-  return total;
+  return accountId && snapshot.accountId === accountId ? snapshot.total : 0;
 }

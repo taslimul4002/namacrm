@@ -20,7 +20,7 @@ interface AiThreadBannerProps {
   /** The acting agent — "Take over" assigns the thread to them. */
   currentUserId?: string | null;
   /** Called after a successful toggle so the parent can patch its local
-   *  conversation state (the realtime UPDATE also arrives, but this keeps
+   *  conversation state (the live invalidation also arrives, but this keeps
    *  the banner instant). */
   onChange?: (patch: {
     ai_autoreply_disabled: boolean;
@@ -49,8 +49,7 @@ export function AiThreadBanner({
   const [autoReplyOn, setAutoReplyOn] = useState<boolean | null>(null);
   const [busy, setBusy] = useState(false);
   // Optimistic local mirror of the pause flag so the banner flips
-  // instantly on click; re-seeds whenever the thread (or its server
-  // state via realtime) changes.
+  // instantly on click; re-seeds whenever the thread or server state changes.
   const [paused, setPaused] = useState(disabled);
   useEffect(() => setPaused(disabled), [conversationId, disabled]);
 
@@ -82,7 +81,7 @@ export function AiThreadBanner({
         onChange?.({
           ai_autoreply_disabled: paused,
           // Take over assigns to the acting agent; resume releases only
-          // the caller's own assignment. The realtime UPDATE reconciles
+          // the caller's own assignment. The live invalidation refetch reconciles
           // the exact value either way.
           ...(paused
             ? currentUserId

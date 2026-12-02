@@ -31,8 +31,8 @@ interface ConversationListProps {
   onConversationsLoaded: (conversations: Conversation[]) => void;
   /**
    * Increment to force the fetch effect below to refire. The parent
-   * bumps this on realtime reconnect / tab visibility → visible so the
-   * list catches up on any events sent while the WS was disconnected
+   * bumps this on live-stream reconnect / tab visibility → visible so the
+   * list catches up on any events sent while the stream was disconnected
    * or the tab was throttled. Optional so existing callers keep working.
    */
   resyncToken?: number;
@@ -118,8 +118,8 @@ export function ConversationList({
       cancelled = true;
     };
     // `resyncToken` is included so the parent can force a refetch when
-    // the realtime channel reconnects or the tab regains focus — catches
-    // up on any events sent while the WS was disconnected or throttled.
+    // the live stream reconnects or the tab regains focus — catches
+    // up on any events sent while the stream was disconnected or throttled.
   }, [resyncToken]);
 
   // Tag definitions for the filter picker — loaded once so labels/colours

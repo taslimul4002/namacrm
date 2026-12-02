@@ -132,8 +132,9 @@ APIs; they do not import existing contacts, conversations, messages, deals, or
 notification history.
 
 Migration `0007_postgresql_inbox.sql` and the inbox UI are **not a complete
-cutover**: the UI polls PostgreSQL for conversations, messages and reactions;
-inbox sends and business reactions persist there too. Existing conversations
+cutover**: live updates use authenticated SSE with PostgreSQL
+`LISTEN`/`NOTIFY` invalidations; clients refetch authorized PostgreSQL snapshots.
+Inbox sends and business reactions persist there too. Existing conversations
 and messages are not imported, and inbound webhook processing still writes
 the legacy tables. Inbound messages and customer reactions therefore do not
 appear in the PostgreSQL inbox. Webhook delivery statuses currently update
@@ -152,8 +153,11 @@ legacy status handling; webhook acknowledgement precedes processing.
 `app.conversations.account_id` identifies the tenant,
 `user_id` is the recorded creating/system user and `assigned_agent_id`
 references an account member. Conversation and message reads and conversation
-updates use PostgreSQL APIs; the inbox polls for changes because PostgreSQL
-does not provide the previous Supabase Realtime feed. The staged assignment
+updates use PostgreSQL APIs. SSE payloads contain only table, operation,
+record ID, and conversation ID; server-side filtering limits them to the
+authenticated account and notification recipient. SSE reconnects trigger a
+fresh authorized snapshot, and subscriptions are periodically reauthenticated.
+The staged assignment
 mutation is `PATCH /api/crm/inbox/conversations/[id]` with
 `{ "assigned_agent_id": <uuid or null> }`; it requires agent access and
 validates membership.
@@ -171,9 +175,10 @@ psql "$env:DATABASE_URL" -v ON_ERROR_STOP=1 -f db\migrations\0008_postgresql_not
 
 Conversation assignments create account- and recipient-scoped PostgreSQL
 notifications. The notification page and unread badge use authenticated APIs
-and poll every 30 seconds. Inbound webhook messages and customer reactions
-still write to Supabase; webhook delivery statuses update both stores. Existing
-conversations, messages, and notification history are not imported.
+and refresh from the live invalidation stream. Inbound webhook messages and
+customer reactions still write to Supabase; webhook delivery statuses update
+both stores. Existing conversations, messages, and notification history are
+not imported.
 
 Apply the WhatsApp configuration migration after notifications:
 
@@ -188,6 +193,22 @@ restricted admin-only function, and a unique constraint remains the race-safe
 backstop. The config route encrypts tokens before storing and never returns
 them in its response. The existing message templates and Meta webhook are not
 migrated by this step.
+
+Apply the live updates migration after the WhatsApp configuration migration:
+
+```powershell
+psql "$env:DATABASE_URL" -v ON_ERROR_STOP=1 -f db\migrations\0010_postgresql_live_updates.sql
+```
+
+The migration adds account-scoped PostgreSQL presence and transaction-committed
+invalidation triggers for messages, conversations, reactions, notifications,
+and presence. One shared listener connection per application process consumes
+the notifications; authenticated SSE subscribers receive no row content, and
+the browser refetches state from tenant-authorized APIs. The stream disables
+proxy buffering, sends keepalives, and forces a refetch after either SSE or
+database-listener reconnection. These triggers only cover PostgreSQL writes:
+they do not bridge the still-legacy webhook writers noted above. Apply the
+migration before enabling the PostgreSQL presence APIs.
 
 ## Tenant context
 
@@ -288,4 +309,11 @@ and worker tenant scoping after migration 0009:
 
 ```powershell
 psql "$env:DATABASE_URL" -v ON_ERROR_STOP=1 -f db\tests\whatsapp-config-isolation.sql
+```
+
+The live updates isolation test checks account-scoped presence reads and writes
+and confirms the invalidation triggers are installed after migration 0010:
+
+```powershell
+psql "$env:DATABASE_URL" -v ON_ERROR_STOP=1 -f db\tests\live-updates-isolation.sql
 ```

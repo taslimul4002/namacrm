@@ -12,6 +12,7 @@ import { toast } from "sonner";
 import { useLocale, useTranslations } from "next-intl";
 import { getDateLocale } from "@/i18n/date-locale";
 import { notificationText } from "@/lib/notifications/notification-text";
+import { subscribeLiveEvents } from "@/lib/live-events-client";
 
 // Icon per notification type. Only one type exists today
 // (conversation_assigned) but this keeps future types a one-line add.
@@ -86,10 +87,16 @@ export default function NotificationsPage() {
 
   useEffect(() => {
     void load();
-    const timer = window.setInterval(() => {
-      if (document.visibilityState === "visible") void load();
-    }, 30_000);
-    return () => window.clearInterval(timer);
+    return subscribeLiveEvents((event) => {
+      if (
+        event.type === "ready" ||
+        event.type === "reset" ||
+        (event.type === "change" &&
+          event.change.table === "notifications")
+      ) {
+        void load();
+      }
+    });
   }, [load]);
 
   const markRead = useCallback(
