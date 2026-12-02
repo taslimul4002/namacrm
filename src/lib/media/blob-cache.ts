@@ -1,3 +1,8 @@
+import {
+  isMediaObjectReference,
+  mediaObjectUrl,
+} from "@/lib/storage/media-reference";
+
 /**
  * Shared loader for chat-media bytes.
  *
@@ -8,8 +13,11 @@
  *      the bytes to a request carrying the account's access token, so the
  *      browser can't reach them on its own.
  *
- *   2. OUTBOUND — a public `chat-media` bucket URL (migration 023). Plain
- *      https that the browser fetches and caches like any other image.
+ *   2. SERVER-OWNED — a durable `wacrm-media://<id>` reference. The
+ *      browser fetches it through the authenticated media API.
+ *
+ *   3. LEGACY EXTERNAL — a pre-migration public URL, retained until the
+ *      corresponding data migration replaces it with an internal id.
  *
  * The thumbnail, the lightbox and a download all want the same bytes. For
  * (1) that would otherwise be three separate multi-MB round trips through
@@ -59,9 +67,9 @@ export class MediaResponseError extends Error {
   }
 }
 
-/** True for inbound media that has to be pulled through our proxy. */
+/** True for local media that must be fetched through an authenticated route. */
 export function isProxiedMediaUrl(url: string): boolean {
-  return url.startsWith(PROXY_PREFIX);
+  return url.startsWith(PROXY_PREFIX) || isMediaObjectReference(url);
 }
 
 function remember(url: string, blob: Blob): void {
@@ -106,7 +114,7 @@ export async function loadMediaBlob(
   if (pending) return pending;
 
   const load = (async () => {
-    const res = await fetchImpl(url);
+    const res = await fetchImpl(mediaObjectUrl(url));
     if (!res.ok) throw new MediaResponseError(res.status);
     const blob = await res.blob();
     remember(url, blob);

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { sendMediaMessage } from "./meta-api";
+import { downloadMedia, sendMediaMessage } from "./meta-api";
+import { BodyTooLargeError } from "@/lib/storage/media-upload-body";
 
 // Capture the JSON body each helper POSTs to Meta so we can assert the
 // exact payload shape per media kind without hitting the network.
@@ -33,6 +34,49 @@ describe("sendMediaMessage — payload shape", () => {
   beforeEach(() => {
     captured = null;
     vi.stubGlobal("fetch", okFetch());
+  });
+
+  describe("downloadMedia size limits", () => {
+    afterEach(() => {
+      vi.unstubAllGlobals();
+    });
+
+    it("rejects oversized streamed media even without a content-length header", async () => {
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async () => new Response(new Uint8Array([1, 2, 3, 4]))),
+      );
+
+      await expect(
+        downloadMedia({
+          downloadUrl: "https://cdn.example.com/file",
+          accessToken: "test-token",
+          maxBytes: 3,
+        }),
+      ).rejects.toBeInstanceOf(BodyTooLargeError);
+    });
+
+    it("returns media at the configured size limit", async () => {
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async () =>
+          new Response(new Uint8Array([1, 2, 3]), {
+            headers: { "content-type": "image/png" },
+          }),
+        ),
+      );
+
+      await expect(
+        downloadMedia({
+          downloadUrl: "https://cdn.example.com/file",
+          accessToken: "test-token",
+          maxBytes: 3,
+        }),
+      ).resolves.toMatchObject({
+        buffer: Buffer.from([1, 2, 3]),
+        contentType: "image/png",
+      });
+    });
   });
   afterEach(() => {
     vi.unstubAllGlobals();

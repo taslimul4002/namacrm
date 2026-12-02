@@ -14,10 +14,11 @@
 import { NextResponse } from "next/server";
 
 import {
-  requireRole,
-  getCurrentAccount,
+  requirePostgresRole,
+  getCurrentPostgresAccount,
   toErrorResponse,
 } from "@/lib/auth/account";
+import { withTenantTransaction } from "@/lib/postgres/tenant-transaction";
 import {
   checkRateLimit,
   rateLimitResponse,
@@ -29,7 +30,7 @@ const t = getT("Api");
 
 export async function GET() {
   try {
-    const ctx = await getCurrentAccount();
+    const ctx = await getCurrentPostgresAccount();
     return NextResponse.json({
       account: ctx.account,
       role: ctx.role,
@@ -43,7 +44,7 @@ const MAX_NAME_LEN = 80;
 
 export async function PATCH(request: Request) {
   try {
-    const ctx = await requireRole("admin");
+    const ctx = await requirePostgresRole("admin");
 
     // Per-user limit on admin-class mutations. Bounds accidental
     // abuse (script run in a loop) and a compromised admin session
@@ -81,25 +82,24 @@ export async function PATCH(request: Request) {
       );
     }
 
-    // RLS allows this UPDATE because accounts_update requires
-    // `is_account_member(id, 'admin')`, and requireRole already
-    // guaranteed the caller is admin+.
-    const { data, error } = await ctx.supabase
-      .from("accounts")
-      .update({ name })
-      .eq("id", ctx.accountId)
-      .select("id, name")
-      .single();
-
-    if (error) {
-      console.error("[PATCH /api/account] update error:", error);
+    const result = await withTenantTransaction(ctx, (client) =>
+      client.query<{ id: string; name: string }>(
+        `UPDATE app.accounts
+         SET name = $2
+         WHERE id = $1::uuid
+         RETURNING id, name`,
+        [ctx.accountId, name],
+      ),
+    );
+    const account = result.rows[0];
+    if (!account) {
       return NextResponse.json(
         { error: t('account.updateFailed') },
-        { status: 500 },
+        { status: 404 },
       );
     }
 
-    return NextResponse.json({ account: data });
+    return NextResponse.json({ account });
   } catch (err) {
     return toErrorResponse(err);
   }

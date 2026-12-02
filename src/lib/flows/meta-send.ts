@@ -17,6 +17,8 @@ import { resolveContactSendTarget } from '@/lib/whatsapp/wa-identity'
 import { assertConversationInAccount } from '@/lib/whatsapp/conversation-scope'
 import { supabaseAdmin } from './admin-client'
 import { getT } from '@/lib/i18n/translate'
+import { createMetaMediaUrl } from '@/lib/storage/media-store'
+import { isMediaObjectReference } from '@/lib/storage/media-reference'
 
 const t = getT('LibErrors')
 
@@ -187,7 +189,7 @@ interface SendMediaEngineArgs {
   conversationId: string
   contactId: string
   kind: MediaKind
-  /** Public URL Meta fetches at send time. */
+  /** Durable external URL or opaque internal media reference. */
   link: string
   caption?: string
   /** Document-only; ignored by Meta for image/video. */
@@ -238,12 +240,15 @@ export async function engineSendMedia(
   )
 
   const attempt = async (phone: string): Promise<string> => {
+    const metaMediaUrl = isMediaObjectReference(args.link)
+      ? await createMetaMediaUrl(args.accountId, args.link)
+      : args.link
     const r = await sendMediaMessage({
       phoneNumberId,
       accessToken,
       to: phone,
       kind: args.kind,
-      link: args.link,
+      link: metaMediaUrl,
       caption: args.caption,
       filename: args.filename,
     })

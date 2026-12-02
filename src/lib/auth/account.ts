@@ -57,10 +57,13 @@ export interface AccountContext {
   account: { id: string; name: string; default_currency: string };
 }
 
+export type PostgresAccountContext = Omit<AccountContext, "supabase">;
+
 interface AccountContextRow {
   account_id: string;
   account_name: string;
   account_role: string;
+  default_currency: string | null;
 }
 
 export async function getCurrentUser(): Promise<AuthenticatedUser> {
@@ -92,10 +95,10 @@ function createLegacyAnonymousClient(): SupabaseClient {
   });
 }
 
-export async function getCurrentAccount(): Promise<AccountContext> {
+export async function getCurrentPostgresAccount(): Promise<PostgresAccountContext> {
   const user = await getCurrentUser();
   const { rows } = await getAuthPool().query<AccountContextRow>(
-    "SELECT * FROM app.auth_account_context($1::uuid)",
+    "SELECT * FROM app.auth_account_context_with_settings($1::uuid)",
     [user.id],
   );
   const row = rows[0];
@@ -108,7 +111,6 @@ export async function getCurrentAccount(): Promise<AccountContext> {
   }
 
   return {
-    supabase: createLegacyAnonymousClient(),
     user,
     userId: user.id,
     accountId: row.account_id,
@@ -116,9 +118,29 @@ export async function getCurrentAccount(): Promise<AccountContext> {
     account: {
       id: row.account_id,
       name: row.account_name,
-      default_currency: "USD",
+      default_currency: row.default_currency ?? "USD",
     },
   };
+}
+
+export async function getCurrentAccount(): Promise<AccountContext> {
+  const context = await getCurrentPostgresAccount();
+  return {
+    ...context,
+    supabase: createLegacyAnonymousClient(),
+  };
+}
+
+export async function requirePostgresRole(
+  min: AccountRole,
+): Promise<PostgresAccountContext> {
+  const ctx = await getCurrentPostgresAccount();
+  if (!hasMinRole(ctx.role, min)) {
+    throw new ForbiddenError(
+      t("requiresRole", { min: t(`roleNames.${min}`) }),
+    );
+  }
+  return ctx;
 }
 
 export async function requireRole(min: AccountRole): Promise<AccountContext> {

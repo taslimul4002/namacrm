@@ -24,6 +24,17 @@ function createAuth() {
         createdAt: 'created_at',
         updatedAt: 'updated_at',
       },
+      changeEmail: {
+        enabled: true,
+        sendChangeEmailConfirmation: async ({ user, newEmail, url }) => {
+          await sendAuthEmail({
+            to: user.email,
+            subject: 'Confirm your WACRM email change',
+            text: `Confirm changing your email to ${newEmail} using this link: ${url}\n\nIf you did not request this change, you can ignore this email.`,
+            html: `<p>Confirm changing your email to ${newEmail} using this link:</p><p><a href="${url}">Confirm email change</a></p><p>If you did not request this change, you can ignore this email.</p>`,
+          });
+        },
+      },
     },
     session: {
       modelName: 'auth_sessions',
@@ -47,6 +58,16 @@ function createAuth() {
           subject: 'Reset your WACRM password',
           text: `Use this link to reset your password: ${url}\n\nIf you did not request a reset, you can ignore this email.`,
           html: `<p>Use this link to reset your password:</p><p><a href="${url}">Reset password</a></p><p>If you did not request a reset, you can ignore this email.</p>`,
+        });
+      },
+    },
+    emailVerification: {
+      sendVerificationEmail: async ({ user, url }) => {
+        await sendAuthEmail({
+          to: user.email,
+          subject: 'Confirm your WACRM email change',
+          text: `Confirm your email change using this link: ${url}\n\nIf you did not request this change, you can ignore this email.`,
+          html: `<p>Confirm your email change using this link:</p><p><a href="${url}">Confirm email change</a></p><p>If you did not request this change, you can ignore this email.</p>`,
         });
       },
     },

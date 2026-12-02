@@ -1,7 +1,7 @@
 import { NextResponse, after } from 'next/server'
 import { createClient } from '@supabase/supabase-js'
 import { decrypt, encrypt, isLegacyFormat } from '@/lib/whatsapp/encryption'
-import { getMediaUrl, downloadMedia } from '@/lib/whatsapp/meta-api'
+import { getMediaUrl } from '@/lib/whatsapp/meta-api'
 import { mirrorInboundMedia } from '@/lib/whatsapp/mirror-inbound-media'
 import { normalizePhone } from '@/lib/whatsapp/phone-utils'
 import {
@@ -32,6 +32,8 @@ import {
   isTemplateWebhookField,
 } from '@/lib/whatsapp/template-webhook'
 import { applyMessageStatus } from '@/lib/whatsapp/message-status-sync'
+import { applyPostgresMessageStatus } from '@/lib/whatsapp/postgres-message-status'
+import { storeWorkerMedia } from '@/lib/storage/media-store'
 
 // The `after()` callback in POST runs within this route's max duration.
 // Inbound processing can fan out to per-media Meta verification calls, so
@@ -460,6 +462,23 @@ async function handleStatusUpdate(
         statusAt: metaTimestampToIso(status.timestamp),
       })
     : []
+
+  if (accountId) {
+    try {
+      const postgresAdvanced = await applyPostgresMessageStatus(accountId, {
+        wamid: status.id,
+        status: status.status,
+        failure,
+        statusAt: metaTimestampToIso(status.timestamp),
+      })
+      const knownIds = new Set(advancedMessages.map((message) => message.id))
+      for (const message of postgresAdvanced) {
+        if (!knownIds.has(message.id)) advancedMessages.push(message)
+      }
+    } catch (error) {
+      console.error('[webhook] PostgreSQL message status failed:', error)
+    }
+  }
 
   // Webhook fan-out for this status change happens at the END of this
   // handler (after the broadcast mirror below), so a slow subscriber
@@ -994,12 +1013,9 @@ async function parseMessageContent(
   // fell through to the catch block, leaving mediaUrl as null. That's
   // why images showed up as empty bubbles in the inbox.
   //
-  // Beyond verifying, this is where inbound media gets COPIED into the
-  // `chat-media` bucket (issue #466). Meta deletes media ~30 days after
-  // receipt, so the `/api/whatsapp/media/<id>` proxy URL we used to
-  // store is a pointer with an expiry date on it — every inbound
-  // attachment silently became "Photo unavailable" a month later.
-  // Mirroring stores a durable public URL instead.
+  // Beyond verifying, this is where inbound media is copied into
+  // server-owned storage (issue #466). The message stores an opaque
+  // reference, not a temporary Meta URL.
   //
   // The mirror is strictly best-effort. `mirrorInboundMedia` swallows
   // its own failures and returns null, and we fall back to the proxy
@@ -1015,7 +1031,24 @@ async function parseMessageContent(
 
       if (mirror) {
         const mirrored = await mirrorInboundMedia({
-          storage: supabaseAdmin().storage,
+          storage: {
+            saveObject: async ({
+              accountId,
+              mediaId: sourceMediaId,
+              bytes,
+              contentType,
+              originalName,
+            }) => {
+              const stored = await storeWorkerMedia(accountId, {
+                category: 'inbound',
+                sourceKey: `whatsapp:${sourceMediaId}`,
+                bytes,
+                contentType,
+                originalName,
+              })
+              return stored.mediaRef
+            },
+          },
           accountId: mirror.accountId,
           mediaId,
           downloadUrl: info.url,

@@ -2,6 +2,7 @@ import type { Message } from "@/types";
 import { loadMediaBlob, MediaResponseError } from "./blob-cache";
 import { mediaFilename } from "./filename";
 import { getT } from "@/lib/i18n/translate";
+import { mediaObjectUrl } from "@/lib/storage/media-reference";
 
 const t = getT("LibErrors");
 
@@ -35,7 +36,7 @@ export async function downloadMediaMessage(message: Message): Promise<void> {
     // stricter CORS policy than ours can block the XHR while the browser
     // is still perfectly able to navigate to the object. Handing the URL
     // to a new tab gets the agent to the file, visibly.
-    if (openInNewTab(url)) return;
+    if (openInNewTab(mediaObjectUrl(url))) return;
     throw error;
   }
 

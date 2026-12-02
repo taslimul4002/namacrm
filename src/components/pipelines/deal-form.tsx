@@ -2,10 +2,10 @@
 
 import { useState, useEffect, useRef } from "react";
 import Link from "next/link";
-import { createClient } from "@/lib/supabase/client";
 import { useAuth } from "@/hooks/use-auth";
 import { CURRENCIES } from "@/lib/currency";
-import { contactSearchFilter } from "@/lib/contacts/search-filter";
+import { fetchContacts } from "@/lib/contacts/api";
+import { pipelineAction } from "@/lib/pipelines/api";
 import {
   CONTACT_PICKER_LIMIT,
   withSelectedContact,
@@ -16,7 +16,7 @@ import type {
   Deal,
   DealStatus,
   PipelineStage,
-  Profile,
+  AccountMember,
 } from "@/types";
 import {
   Sheet,
@@ -59,7 +59,6 @@ export function DealForm({
   onSaved,
 }: DealFormProps) {
   const t = useTranslations("Pipelines.form");
-  const supabase = createClient();
   const { accountId, defaultCurrency } = useAuth();
 
   const [title, setTitle] = useState("");
@@ -75,7 +74,7 @@ export function DealForm({
   const [contactSearch, setContactSearch] = useState("");
   const [pickedContact, setPickedContact] = useState<Contact | null>(null);
   const contactSearchSeq = useRef(0);
-  const [profiles, setProfiles] = useState<Profile[]>([]);
+  const [profiles, setProfiles] = useState<AccountMember[]>([]);
   const [linkedConversation, setLinkedConversation] =
     useState<Conversation | null>(null);
 
@@ -122,33 +121,33 @@ export function DealForm({
     if (!open) return;
     let cancelled = false;
     (async () => {
-      const p = await supabase.from("profiles").select("*").order("full_name");
-      if (cancelled) return;
-      setProfiles((p.data ?? []) as Profile[]);
+      try {
+        const response = await fetch("/api/account/members");
+        if (!response.ok) return;
+        const data = await response.json() as { members: AccountMember[] };
+        if (!cancelled) setProfiles(data.members);
+      } catch (error) {
+        console.error("Failed to load account members", error);
+      }
     })();
     return () => {
       cancelled = true;
     };
-  }, [open, supabase]);
+  }, [open]);
 
   useEffect(() => {
     if (!open || !accountId) return;
     const seq = ++contactSearchSeq.current;
     const timer = setTimeout(async () => {
-      let query = supabase
-        .from("contacts")
-        .select("*")
-        .eq("account_id", accountId)
-        .order("name")
-        .limit(CONTACT_PICKER_LIMIT);
-      const filter = contactSearchFilter(contactSearch);
-      if (filter) query = query.or(filter);
-      const { data, error } = await query;
-      if (seq !== contactSearchSeq.current || error) return;
-      setContacts((data ?? []) as Contact[]);
+      try {
+        const result = await fetchContacts({ page: 0, pageSize: CONTACT_PICKER_LIMIT, search: contactSearch, tagIds: [] });
+        if (seq === contactSearchSeq.current) setContacts(result.contacts);
+      } catch (error) {
+        console.error("Failed to load contacts", error);
+      }
     }, contactSearch ? 250 : 0);
     return () => clearTimeout(timer);
-  }, [open, accountId, contactSearch, supabase]);
+  }, [open, accountId, contactSearch]);
 
   const contactOptions = withSelectedContact(
     contacts,
@@ -167,20 +166,20 @@ export function DealForm({
     }
     let cancelled = false;
     (async () => {
-      const { data } = await supabase
-        .from("conversations")
-        .select("*")
-        .eq("contact_id", contactId)
-        .order("last_message_at", { ascending: false })
-        .limit(1)
-        .maybeSingle();
-      if (cancelled) return;
-      setLinkedConversation((data as Conversation | null) ?? null);
+      setLinkedConversation(null);
+      try {
+        const response = await fetch(`/api/crm/inbox/conversations?contactId=${encodeURIComponent(contactId)}`);
+        if (!response.ok) return;
+        const data = await response.json() as { conversations: Conversation[] };
+        if (!cancelled) setLinkedConversation(data.conversations[0] ?? null);
+      } catch (error) {
+        console.error("Failed to load linked conversation", error);
+      }
     })();
     return () => {
       cancelled = true;
     };
-  }, [open, contactId, supabase]);
+  }, [open, contactId]);
 
   async function handleSave() {
     if (!title.trim() || !contactId || !stageId) {
@@ -201,39 +200,12 @@ export function DealForm({
       expected_close_date: expectedCloseDate || null,
     };
 
-    if (deal) {
-      const { error } = await supabase
-        .from("deals")
-        .update(payload)
-        .eq("id", deal.id);
-      if (error) {
-        toast.error(t("toastFailedSave"));
-        setSaving(false);
-        return;
-      }
-    } else {
-      const {
-        data: { session },
-      } = await supabase.auth.getSession();
-      const user = session?.user;
-      if (!user) {
-        toast.error(t("toastNotSignedIn"));
-        setSaving(false);
-        return;
-      }
-      if (!accountId) {
-        toast.error(t("toastNotLinked"));
-        setSaving(false);
-        return;
-      }
-      const { error } = await supabase
-        .from("deals")
-        .insert({ ...payload, user_id: user.id, account_id: accountId, status: "open" });
-      if (error) {
-        toast.error(t("toastFailedCreate"));
-        setSaving(false);
-        return;
-      }
+    try {
+      await pipelineAction(deal ? "updateDeal" : "createDeal", { id: deal?.id, fields: payload });
+    } catch {
+      toast.error(deal ? t("toastFailedSave") : t("toastFailedCreate"));
+      setSaving(false);
+      return;
     }
 
     setSaving(false);
@@ -245,15 +217,14 @@ export function DealForm({
   async function handleStatusChange(status: DealStatus) {
     if (!deal) return;
     setStatusAction(status);
-    const { error } = await supabase
-      .from("deals")
-      .update({ status })
-      .eq("id", deal.id);
-    setStatusAction(null);
-    if (error) {
+    try {
+      await pipelineAction("updateDeal", { id: deal.id, fields: { status } });
+    } catch {
+      setStatusAction(null);
       toast.error(t("toastFailedStatus"));
       return;
     }
+    setStatusAction(null);
     toast.success(
       status === "won" ? t("toastMarkedWon") : status === "lost" ? t("toastMarkedLost") : t("toastReopened"),
     );
@@ -264,12 +235,14 @@ export function DealForm({
   async function handleDelete() {
     if (!deal) return;
     setDeleting(true);
-    const { error } = await supabase.from("deals").delete().eq("id", deal.id);
-    setDeleting(false);
-    if (error) {
+    try {
+      await pipelineAction("deleteDeal", { id: deal.id });
+    } catch {
+      setDeleting(false);
       toast.error(t("toastFailedDelete"));
       return;
     }
+    setDeleting(false);
     toast.success(t("toastDeleted"));
     setConfirmDelete(false);
     onOpenChange(false);
@@ -401,7 +374,7 @@ export function DealForm({
               >
                 <option value="">{t("unassigned")}</option>
                 {profiles.map((p) => (
-                  <option key={p.id} value={p.id}>
+                  <option key={p.user_id} value={p.user_id}>
                     {p.full_name || p.email}
                   </option>
                 ))}

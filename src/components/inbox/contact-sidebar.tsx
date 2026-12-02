@@ -1,17 +1,17 @@
 "use client";
 
-import { useState, useEffect, useCallback } from "react";
-import { createClient } from "@/lib/supabase/client";
+import { useState, useEffect, useCallback, useRef } from "react";
+import { crmRequest } from "@/lib/contacts/api";
+import { fetchDeals } from "@/lib/pipelines/api";
+import { mediaObjectUrl } from "@/lib/storage/media-reference";
 import { useAuth } from "@/hooks/use-auth";
 import { canSendMessages } from "@/lib/auth/roles";
-import { cn } from "@/lib/utils";
 import type { Contact, Deal, ContactNote, Tag } from "@/types";
 import {
   Phone,
   Mail,
   Copy,
   Check,
-  User,
   Tag as TagIcon,
   DollarSign,
   StickyNote,
@@ -34,7 +34,6 @@ import { format } from "date-fns";
 import { useLocale, useTranslations } from "next-intl";
 import { getDateLocale } from "@/i18n/date-locale";
 import { contactHandle } from "@/lib/whatsapp/wa-identity";
-import { addContactTag, deleteContactTag } from "@/lib/contacts/tag-api";
 
 interface ContactSidebarProps {
   contact: Contact | null;
@@ -45,7 +44,7 @@ export function ContactSidebar({ contact }: ContactSidebarProps) {
   const dateLocale = getDateLocale(useLocale());
   const tThread = useTranslations("Inbox.messageThread");
 
-  const { accountId, accountRole } = useAuth();
+  const { accountRole } = useAuth();
   const canManageContactTags = accountRole ? canSendMessages(accountRole) : false;
   const [copied, setCopied] = useState(false);
   const [deals, setDeals] = useState<Deal[]>([]);
@@ -55,59 +54,42 @@ export function ContactSidebar({ contact }: ContactSidebarProps) {
   const [savingTags, setSavingTags] = useState(false);
   const [newNote, setNewNote] = useState("");
   const [addingNote, setAddingNote] = useState(false);
+  const currentContactId = useRef<string | null>(null);
+  const contactId = contact?.id;
 
   const fetchContactData = useCallback(async () => {
-    if (!contact) return;
+    if (!contactId) return;
 
-    const supabase = createClient();
-
-    // Fetch deals, notes, and tags in parallel
-    const [dealsRes, notesRes, tagsRes, allTagsRes] = await Promise.all([
-      supabase
-        .from("deals")
-        .select("*, stage:pipeline_stages(*)")
-        .eq("contact_id", contact.id)
-        .order("created_at", { ascending: false }),
-      supabase
-        .from("contact_notes")
-        .select("*")
-        .eq("contact_id", contact.id)
-        .order("created_at", { ascending: false }),
-      supabase
-        .from("contact_tags")
-        .select("id, tag_id, tags(*)")
-        .eq("contact_id", contact.id),
-      supabase.from("tags").select("*").order("name"),
-    ]);
-
-    if (dealsRes.data) setDeals(dealsRes.data);
-    if (notesRes.data) setNotes(notesRes.data);
-    if (allTagsRes.data) setAllTags(allTagsRes.data as Tag[]);
-    if (tagsRes.data) {
-      const mapped = tagsRes.data
-        .filter((ct: Record<string, unknown>) => ct.tags)
-        .map((ct: Record<string, unknown>) => ({
-          ...(ct.tags as Tag),
-          contact_tag_id: ct.id as string,
-        }));
-      setTags(mapped);
+    try {
+      const [nextDeals, notesRes, tagsRes, allTagsRes] = await Promise.all([
+        fetchDeals({ contactId }),
+        crmRequest<{ notes: ContactNote[] }>(`/contacts/${contactId}/notes`),
+        crmRequest<{ tagIds: string[] }>(`/contacts/${contactId}/tags`),
+        crmRequest<{ tags: Tag[] }>("/tags"),
+      ]);
+      if (currentContactId.current !== contactId) return;
+      setDeals(nextDeals);
+      setNotes(notesRes.notes);
+      setAllTags(allTagsRes.tags);
+      setTags(allTagsRes.tags.filter((tag) => tagsRes.tagIds.includes(tag.id))
+        .map((tag) => ({ ...tag, contact_tag_id: tag.id })));
+    } catch (error) {
+      console.error("Failed to fetch contact data:", error);
     }
-  }, [contact]);
+  }, [contactId]);
 
-  // Load on contact change. setContactData/setTags run inside async
-  // Supabase callbacks, not synchronously in the effect body.
   useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect
+    currentContactId.current = contactId ?? null;
     fetchContactData();
-  }, [fetchContactData]);
+    return () => { currentContactId.current = null; };
+  }, [contactId, fetchContactData]);
 
   const handleToggleTag = useCallback(async (tagId: string) => {
     if (!contact || savingTags) return;
     const assignedTag = tags.find((tag) => tag.id === tagId);
     setSavingTags(true);
     try {
-      if (assignedTag) await deleteContactTag(contact.id, tagId);
-      else await addContactTag(contact.id, tagId);
+      await crmRequest(`/contacts/${contact.id}/tags`, assignedTag ? "DELETE" : "POST", { tag_id: tagId });
       await fetchContactData();
     } catch (error) {
       console.error("Failed to update contact tags from inbox:", error);
@@ -134,32 +116,19 @@ export function ContactSidebar({ contact }: ContactSidebarProps) {
 
   const handleAddNote = useCallback(async () => {
     if (!contact || !newNote.trim()) return;
-    if (!accountId) return;
     setAddingNote(true);
-
-    const supabase = createClient();
-    const {
-      data: { session },
-    } = await supabase.auth.getSession();
-    const user = session?.user;
-
-    const { data, error } = await supabase
-      .from("contact_notes")
-      .insert({
-        contact_id: contact.id,
-        account_id: accountId,
-        user_id: user?.id,
-        note_text: newNote.trim(),
-      })
-      .select()
-      .single();
-
-    if (!error && data) {
-      setNotes((prev) => [data, ...prev]);
+    try {
+      const data = await crmRequest<{ note: ContactNote }>(`/contacts/${contact.id}/notes`, "POST", { text: newNote.trim() });
+      if (currentContactId.current !== contact.id) return;
+      setNotes((prev) => [data.note, ...prev]);
       setNewNote("");
+    } catch (error) {
+      console.error("Failed to add note:", error);
+      toast.error(error instanceof Error ? error.message : tSidebar("tagUpdateFailed"));
+    } finally {
+      setAddingNote(false);
     }
-    setAddingNote(false);
-  }, [contact, newNote, accountId]);
+  }, [contact, newNote, tSidebar]);
 
   if (!contact) {
     return (
@@ -181,7 +150,7 @@ export function ContactSidebar({ contact }: ContactSidebarProps) {
             <div className="flex h-16 w-16 items-center justify-center rounded-full bg-muted text-lg font-semibold text-foreground">
               {contact.avatar_url ? (
                 <img
-                  src={contact.avatar_url}
+                  src={mediaObjectUrl(contact.avatar_url)}
                   alt={displayName}
                   className="h-16 w-16 rounded-full object-cover"
                 />

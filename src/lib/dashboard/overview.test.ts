@@ -146,15 +146,16 @@ describe('setup', () => {
 })
 
 describe('loadOverview', () => {
-  it('calls the RPC with the range and time zone', async () => {
+  it('calls the non-pipeline RPC with the range and time zone', async () => {
     const rpc = vi.fn().mockResolvedValue({ data: { days: 30 }, error: null })
     const result = await loadOverview({ rpc } as never, 30, 'Europe/Vilnius')
-    expect(rpc).toHaveBeenCalledWith('dashboard_overview', { p_days: 30, p_tz: 'Europe/Vilnius' })
+    expect(rpc).toHaveBeenCalledWith('dashboard_overview_without_pipeline', { p_days: 30, p_tz: 'Europe/Vilnius' })
     expect(result).toEqual({ days: 30 })
   })
 
   it('throws the RPC error', async () => {
     const rpc = vi.fn().mockResolvedValue({ data: null, error: { message: 'boom' } })
     await expect(loadOverview({ rpc } as never, 7, 'UTC')).rejects.toEqual({ message: 'boom' })
+    expect(rpc).toHaveBeenCalledTimes(1)
   })
 })

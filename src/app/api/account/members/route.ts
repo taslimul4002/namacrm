@@ -14,7 +14,7 @@
 
 import { NextResponse } from "next/server";
 
-import { getCurrentAccount, toErrorResponse } from "@/lib/auth/account";
+import { getCurrentPostgresAccount, toErrorResponse } from "@/lib/auth/account";
 import { canManageMembers, isAccountRole } from "@/lib/auth/roles";
 import { getAuthPool } from "@/lib/postgres/auth-pool";
 import type { AccountMember } from "@/types";
@@ -30,7 +30,7 @@ interface ProfileRow {
 
 export async function GET() {
   try {
-    const ctx = await getCurrentAccount();
+    const ctx = await getCurrentPostgresAccount();
     const { rows } = await getAuthPool().query<ProfileRow>(
       "SELECT * FROM app.list_account_members($1::uuid)",
       [ctx.userId],

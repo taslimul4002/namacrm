@@ -2373,6 +2373,7 @@
     "markAllRead": "Mark all as read",
     "markReadFailed": "Failed to mark notification as read",
     "markAllFailed": "Failed to mark all as read",
+    "loadFailed": "Couldn't load notifications",
     "retry": "Retry",
     "emptyTitle": "No notifications yet",
     "emptyDesc": "You'll see an alert here when someone assigns you a conversation.",
@@ -2569,7 +2570,8 @@
   "LibErrors": {
     "upload": {
       "notSignedIn": "Not signed in.",
-      "accountUnresolved": "Could not resolve your account."
+      "accountUnresolved": "Could not resolve your account.",
+      "failed": "Media upload or deletion failed."
     },
     "media": {
       "noAttachment": "This message has no attachment."

@@ -6,6 +6,7 @@ import { useTranslations } from 'next-intl';
 
 import { createClient } from '@/lib/supabase/client';
 import { useAuth } from '@/hooks/use-auth';
+import { mediaObjectUrl } from '@/lib/storage/media-reference';
 import { useTheme } from '@/hooks/use-theme';
 import { CURRENCIES } from '@/lib/currency';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
@@ -61,7 +62,7 @@ export function SettingsOverview({
     // Cheap counts — resolve fast, render immediately.
     (async () => {
       setCountsLoading(true);
-      const [membersRes, invitesRes, templatesTotal, templatesPending, tagsRes, fieldsRes] =
+      const [membersRes, invitesRes, templatesTotal, templatesPending, catalogRes] =
         await Promise.allSettled([
           fetch('/api/account/members', { cache: 'no-store' }).then((r) => r.json()),
           canManageMembers
@@ -78,11 +79,10 @@ export function SettingsOverview({
             .select('id', { count: 'exact', head: true })
             .eq('account_id', acctId)
             .eq('status', 'PENDING'),
-          supabase
-            .from('tags')
-            .select('id', { count: 'exact', head: true })
-            .eq('account_id', acctId),
-          supabase.from('custom_fields').select('id', { count: 'exact', head: true }),
+          fetch('/api/crm/catalog-counts', { cache: 'no-store' }).then((response) => {
+            if (!response.ok) throw new Error('Failed to load catalog counts');
+            return response.json() as Promise<{ tags: number; customFields: number }>;
+          }),
         ]);
 
       if (cancelled) return;
@@ -109,9 +109,9 @@ export function SettingsOverview({
           templatesPending.status === 'fulfilled'
             ? templatesPending.value.count ?? null
             : null,
-        tags: tagsRes.status === 'fulfilled' ? tagsRes.value.count ?? null : null,
+        tags: catalogRes.status === 'fulfilled' ? catalogRes.value.tags ?? null : null,
         customFields:
-          fieldsRes.status === 'fulfilled' ? fieldsRes.value.count ?? null : null,
+          catalogRes.status === 'fulfilled' ? catalogRes.value.customFields ?? null : null,
       });
       setCountsLoading(false);
     })();
@@ -223,7 +223,10 @@ export function SettingsOverview({
       <Card className="flex-row items-center gap-4 px-5 py-5">
         <Avatar size="lg" className="size-14">
           {profile?.avatar_url ? (
-            <AvatarImage src={profile.avatar_url} alt={displayName} />
+            <AvatarImage
+              src={mediaObjectUrl(profile.avatar_url)}
+              alt={displayName}
+            />
           ) : null}
           <AvatarFallback className="bg-primary/10 text-xl text-primary">
             {initial}

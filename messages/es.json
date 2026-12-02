@@ -2373,6 +2373,7 @@
     "markAllRead": "Marcar todas como leídas",
     "markReadFailed": "Error al marcar la notificación como leída",
     "markAllFailed": "Error al marcar todas como leídas",
+    "loadFailed": "No se pudieron cargar las notificaciones",
     "retry": "Reintentar",
     "emptyTitle": "Aún no hay notificaciones",
     "emptyDesc": "Verás una alerta aquí cuando alguien te asigne una conversación.",
@@ -2569,7 +2570,8 @@
   "LibErrors": {
     "upload": {
       "notSignedIn": "No has iniciado sesión.",
-      "accountUnresolved": "No se pudo identificar tu cuenta."
+      "accountUnresolved": "No se pudo identificar tu cuenta.",
+      "failed": "No se pudo cargar o eliminar el archivo."
     },
     "media": {
       "noAttachment": "Este mensaje no tiene archivo adjunto."

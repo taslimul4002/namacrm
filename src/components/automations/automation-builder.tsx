@@ -62,6 +62,7 @@ import {
 } from "@/components/interactive/interactive-builder"
 import { interactivePayloadPreviewText } from "@/lib/whatsapp/interactive"
 import { createClient } from "@/lib/supabase/client"
+import { fetchPipelines } from "@/lib/pipelines/api"
 import {
   childPath,
   insertAt,
@@ -283,7 +284,7 @@ function ResourcesProvider({ children }: { children: ReactNode }) {
     // actually be sent (anything else 400s at send time), matching the
     // broadcast picker.
     void (async () => {
-      const [tagsRes, templatesRes, customFieldsRes, pipelinesRes, stagesRes] =
+      const [tagsRes, templatesRes, customFieldsRes, pipelineData] =
         await Promise.all([
           supabase.from("tags").select("*").order("name"),
           supabase
@@ -292,18 +293,14 @@ function ResourcesProvider({ children }: { children: ReactNode }) {
             .eq("status", "APPROVED")
             .order("name"),
           supabase.from("custom_fields").select("*").order("field_name"),
-          supabase.from("pipelines").select("id, name").order("name"),
-          supabase
-            .from("pipeline_stages")
-            .select("id, name, pipeline_id, position")
-            .order("position"),
+          fetchPipelines(),
         ])
       if (cancelled) return
       setTags((tagsRes.data as TagRecord[] | null) ?? [])
       setTemplates((templatesRes.data as MessageTemplate[] | null) ?? [])
       setCustomFields((customFieldsRes.data as CustomField[] | null) ?? [])
-      setPipelines((pipelinesRes.data as PipelineOption[] | null) ?? [])
-      setStages((stagesRes.data as PipelineStageOption[] | null) ?? [])
+      setPipelines(pipelineData.pipelines)
+      setStages(pipelineData.stages)
     })()
 
     // Members go through the API so we inherit its email-visibility

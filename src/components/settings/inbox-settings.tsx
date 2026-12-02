@@ -5,7 +5,6 @@ import { toast } from "sonner";
 import { Loader2, Timer } from "lucide-react";
 import { useTranslations } from "next-intl";
 
-import { createClient } from "@/lib/supabase/client";
 import { useAuth } from "@/hooks/use-auth";
 import { parseReplyTarget } from "@/lib/settings/reply-target";
 import { Button } from "@/components/ui/button";
@@ -30,19 +29,27 @@ export function InboxSettings() {
   useEffect(() => {
     if (!accountId) return;
     let cancelled = false;
-    createClient()
-      .from("accounts")
-      .select("reply_target_minutes")
-      .eq("id", accountId)
-      .maybeSingle()
-      .then(({ data, error }) => {
+    fetch("/api/account/settings", { cache: "no-store" })
+      .then(async (response) => {
         if (cancelled) return;
-        if (error || !data) {
+        if (!response.ok) {
           toast.error(t("loadFailed"));
           return;
         }
-        setSaved(data.reply_target_minutes);
-        setDraft(String(data.reply_target_minutes));
+        const body = (await response.json()) as {
+          settings?: { reply_target_minutes?: number };
+        };
+        const target = body.settings?.reply_target_minutes;
+        if (typeof target !== "number" || !Number.isSafeInteger(target)) {
+          toast.error(t("loadFailed"));
+          return;
+        }
+        if (cancelled) return;
+        setSaved(target);
+        setDraft(String(target));
+      })
+      .catch(() => {
+        if (!cancelled) toast.error(t("loadFailed"));
       });
     return () => {
       cancelled = true;
@@ -55,17 +62,20 @@ export function InboxSettings() {
   async function handleSave() {
     if (!accountId || parsed === null || !dirty) return;
     setSaving(true);
-    const { error } = await createClient()
-      .from("accounts")
-      .update({ reply_target_minutes: parsed })
-      .eq("id", accountId);
-    setSaving(false);
-    if (error) {
+    try {
+      const response = await fetch("/api/account/settings", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ reply_target_minutes: parsed }),
+      });
+      if (!response.ok) throw new Error("Account settings update failed");
+      setSaved(parsed);
+      toast.success(t("saveSuccess"));
+    } catch {
       toast.error(t("saveFailed"));
-      return;
+    } finally {
+      setSaving(false);
     }
-    setSaved(parsed);
-    toast.success(t("saveSuccess"));
   }
 
   const disabled = !canEditSettings || profileLoading || saved === null;

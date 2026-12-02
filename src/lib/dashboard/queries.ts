@@ -2,6 +2,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { groupInboundMessages } from './activity-grouping'
 import type { ActivityItem } from './types'
 import { getT } from '@/lib/i18n/translate'
+import { fetchDeals } from '@/lib/pipelines/api'
 
 const BROADCAST_STATUS_KEYS = new Set(['draft', 'scheduled', 'sending', 'sent', 'failed'])
 
@@ -20,11 +21,12 @@ export async function loadActivity(db: DB, limit = 20): Promise<ActivityItem[]> 
       .select('id, name, phone, created_at')
       .order('created_at', { ascending: false })
       .limit(10),
-    db
-      .from('deals')
-      .select('id, title, updated_at, stage:pipeline_stages(name)')
-      .order('updated_at', { ascending: false })
-      .limit(10),
+    fetchDeals().then((rows) => ({ data: rows.sort((a, b) =>
+      (b.updated_at ?? b.created_at).localeCompare(a.updated_at ?? a.created_at)).slice(0, 10) }))
+      .catch((error) => {
+        console.error('[dashboard] deal activity failed:', error)
+        return { data: [] }
+      }),
     db
       .from('broadcasts')
       .select('id, name, status, total_recipients, created_at')

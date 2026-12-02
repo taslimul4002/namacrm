@@ -2,9 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { createClient } from "@/lib/supabase/client";
 import { useAuth } from "@/hooks/use-auth";
-import { notificationsAccountFilter } from "@/lib/notifications/unread-count";
 import type { Notification } from "@/types";
 import { Bell, CheckCheck, Loader2, UserPlus } from "lucide-react";
 import { formatDistanceToNow } from "date-fns";
@@ -19,6 +17,12 @@ import { notificationText } from "@/lib/notifications/notification-text";
 // (conversation_assigned) but this keeps future types a one-line add.
 const TYPE_ICON: Record<Notification["type"], typeof Bell> = {
   conversation_assigned: UserPlus,
+};
+
+type NotificationRow = Notification & {
+  actor_name: string | null;
+  contact_name: string | null;
+  contact_phone: string | null;
 };
 
 export default function NotificationsPage() {
@@ -36,85 +40,57 @@ export default function NotificationsPage() {
 
   const load = useCallback(async () => {
     if (!accountId) return;
-    const supabase = createClient();
-    const { data, error: fetchErr } = await supabase
-      .from("notifications")
-      .select("*")
-      .eq("account_id", accountId)
-      .order("created_at", { ascending: false })
-      .limit(100);
-    if (fetchErr) {
-      setError(fetchErr.message);
-      return;
+    try {
+      const response = await fetch("/api/notifications", { cache: "no-store" });
+      const body = (await response.json()) as {
+        notifications?: NotificationRow[];
+        error?: string;
+      };
+      if (!response.ok || !Array.isArray(body.notifications)) {
+        setError(body.error || t("loadFailed"));
+        return;
+      }
+      const rows = body.notifications;
+      setActorNames(
+        Object.fromEntries(
+          rows.flatMap((row) =>
+            row.actor_user_id
+              ? [[row.actor_user_id, row.actor_name?.trim() || ""]]
+              : [],
+          ),
+        ),
+      );
+      setContactNames(
+        Object.fromEntries(
+          rows.flatMap((row) =>
+            row.contact_id
+              ? [
+                  [
+                    row.contact_id,
+                    row.contact_name?.trim() || row.contact_phone || "",
+                  ],
+                ]
+              : [],
+          ),
+        ),
+      );
+      setError(null);
+      setNotifications(rows);
+    } catch (loadError) {
+      console.error("[notifications] load failed", {
+        name: loadError instanceof Error ? loadError.name : "UnknownError",
+      });
+      setError(t("loadFailed"));
     }
-    const rows = (data ?? []) as Notification[];
-    const actorIds = [...new Set(rows.flatMap((row) => row.actor_user_id ? [row.actor_user_id] : []))];
-    const contactIds = [...new Set(rows.flatMap((row) => row.contact_id ? [row.contact_id] : []))];
-    // The database stores English notification copy. Resolve the structured
-    // references so the UI can translate it while preserving people's names.
-    const [actors, contacts] = await Promise.all([
-      actorIds.length
-        ? supabase.from("profiles").select("user_id, full_name").eq("account_id", accountId).in("user_id", actorIds)
-        : Promise.resolve({ data: [] }),
-      contactIds.length
-        ? supabase.from("contacts").select("id, name, phone").eq("account_id", accountId).in("id", contactIds)
-        : Promise.resolve({ data: [] }),
-    ]);
-    setActorNames(Object.fromEntries((actors.data ?? []).map((row) => [row.user_id, row.full_name?.trim() || ""])));
-    setContactNames(Object.fromEntries((contacts.data ?? []).map((row) => [row.id, row.name?.trim() || row.phone || ""])));
-    setError(null);
-    setNotifications(rows);
-  }, [accountId]);
+  }, [accountId, t]);
 
   useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    load();
+    void load();
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === "visible") void load();
+    }, 30_000);
+    return () => window.clearInterval(timer);
   }, [load]);
-
-  // Realtime — new assignments appear without a refresh, and a
-  // "mark all read" fired from another tab/device stays in sync here.
-  useEffect(() => {
-    if (!accountId) return;
-    const supabase = createClient();
-    const channel = supabase
-      .channel(`notifications-page:${accountId}`)
-      .on(
-        "postgres_changes",
-        {
-          event: "*",
-          schema: "public",
-          table: "notifications",
-          filter: notificationsAccountFilter(accountId),
-        },
-        (payload) => {
-          if (payload.eventType === "INSERT") {
-            const row = payload.new as Notification;
-            setNotifications((prev) => {
-              if (!prev) return [row];
-              if (prev.some((n) => n.id === row.id)) return prev;
-              return [row, ...prev];
-            });
-            void load();
-          } else if (payload.eventType === "UPDATE") {
-            const row = payload.new as Notification;
-            setNotifications((prev) =>
-              prev?.map((n) => (n.id === row.id ? { ...n, ...row } : n)) ??
-              prev,
-            );
-          } else if (payload.eventType === "DELETE") {
-            const oldRow = payload.old as Partial<Notification>;
-            setNotifications(
-              (prev) => prev?.filter((n) => n.id !== oldRow.id) ?? prev,
-            );
-          }
-        },
-      )
-      .subscribe();
-
-    return () => {
-      supabase.removeChannel(channel);
-    };
-  }, [accountId, load]);
 
   const markRead = useCallback(
     async (id: string) => {
@@ -128,15 +104,20 @@ export default function NotificationsPage() {
               : n,
           ) ?? prev,
       );
-      const supabase = createClient();
-      const { error: updateErr } = await supabase
-        .from("notifications")
-        .update({ read_at: new Date().toISOString() })
-        .eq("id", id)
-        .is("read_at", null);
-      if (updateErr) {
+      try {
+        const response = await fetch(
+          `/api/notifications/${encodeURIComponent(id)}`,
+          { method: "PATCH" },
+        );
+        if (response.ok) {
+          window.dispatchEvent(new Event("notifications:changed"));
+          return;
+        }
         toast.error(t("markReadFailed"));
-        load();
+        await load();
+      } catch {
+        toast.error(t("markReadFailed"));
+        await load();
       }
     },
     [load, t],
@@ -152,25 +133,28 @@ export default function NotificationsPage() {
     [markRead, router],
   );
 
-  const unreadIds = notifications?.filter((n) => !n.read_at).map((n) => n.id) ?? [];
+  const unreadIds =
+    notifications?.filter((n) => !n.read_at).map((n) => n.id) ?? [];
 
   const markAllRead = useCallback(async () => {
     if (unreadIds.length === 0 || !accountId) return;
     setMarkingAll(true);
     const now = new Date().toISOString();
     setNotifications(
-      (prev) => prev?.map((n) => (n.read_at ? n : { ...n, read_at: now })) ?? prev,
+      (prev) =>
+        prev?.map((n) => (n.read_at ? n : { ...n, read_at: now })) ?? prev,
     );
-    const supabase = createClient();
-    const { error: updateErr } = await supabase
-      .from("notifications")
-      .update({ read_at: now })
-      .eq("account_id", accountId)
-      .is("read_at", null);
-    setMarkingAll(false);
-    if (updateErr) {
+    try {
+      const response = await fetch("/api/notifications/read-all", {
+        method: "PATCH",
+      });
+      if (!response.ok) throw new Error("Mark all notifications read failed");
+      window.dispatchEvent(new Event("notifications:changed"));
+    } catch {
       toast.error(t("markAllFailed"));
-      load();
+      await load();
+    } finally {
+      setMarkingAll(false);
     }
   }, [unreadIds.length, accountId, load, t]);
 
@@ -234,10 +218,16 @@ export default function NotificationsPage() {
           {notifications.map((n) => {
             const Icon = TYPE_ICON[n.type] ?? Bell;
             const isUnread = !n.read_at;
-            const copy = notificationText(n, {
-              actor: n.actor_user_id ? actorNames[n.actor_user_id] : undefined,
-              contact: n.contact_id ? contactNames[n.contact_id] : undefined,
-            }, t);
+            const copy = notificationText(
+              n,
+              {
+                actor: n.actor_user_id
+                  ? actorNames[n.actor_user_id]
+                  : undefined,
+                contact: n.contact_id ? contactNames[n.contact_id] : undefined,
+              },
+              t,
+            );
             return (
               <li key={n.id}>
                 <button
@@ -269,7 +259,9 @@ export default function NotificationsPage() {
                       <span
                         className={cn(
                           "truncate text-sm font-semibold",
-                          isUnread ? "text-foreground" : "text-muted-foreground",
+                          isUnread
+                            ? "text-foreground"
+                            : "text-muted-foreground",
                         )}
                       >
                         {copy.title}

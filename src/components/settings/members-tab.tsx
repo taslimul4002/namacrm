@@ -22,6 +22,7 @@
 // ============================================================
 
 import { useCallback, useEffect, useState } from 'react';
+import { mediaObjectUrl } from '@/lib/storage/media-reference';
 import { toast } from 'sonner';
 import {
   AlertTriangle,
@@ -357,7 +358,7 @@ export function MembersTab() {
                           <Avatar className="size-9 shrink-0">
                             {member.avatar_url ? (
                               <AvatarImage
-                                src={member.avatar_url}
+                                src={mediaObjectUrl(member.avatar_url)}
                                 alt={member.full_name || t('memberAlt')}
                               />
                             ) : null}

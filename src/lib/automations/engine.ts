@@ -26,6 +26,7 @@ import { validateInteractivePayload } from '@/lib/whatsapp/interactive'
 import { isDeliverableUrl } from '@/lib/webhooks/ssrf'
 import { getT } from '@/lib/i18n/translate'
 import { isWithinTimeWindow } from './time-of-day'
+import { withWorkerTenantTransaction } from '@/lib/postgres/worker-tenant-transaction'
 
 /** Step errors land in automation_logs and are shown on the logs page. */
 const tErr = getT('LibErrors.engine')
@@ -946,18 +947,14 @@ async function runStep(step: AutomationStep, args: ExecuteArgs): Promise<string>
         .select('default_currency')
         .eq('id', args.automation.account_id)
         .maybeSingle()
-      await db.from('deals').insert({
-        // Tenancy + audit, same split as automation_logs above.
-        account_id: args.automation.account_id,
-        user_id: args.automation.user_id,
-        pipeline_id: cfg.pipeline_id,
-        stage_id: cfg.stage_id,
-        contact_id: args.contactId,
-        title: interpolate(cfg.title, args),
-        value: cfg.value ?? 0,
-        currency: acct?.default_currency ?? 'USD',
-        status: 'open',
-      })
+      await withWorkerTenantTransaction(args.automation.account_id, (client) =>
+        client.query(
+          `INSERT INTO app.deals (account_id, user_id, pipeline_id, stage_id, contact_id, title, value, currency)
+           VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5::uuid, $6, $7, $8)`,
+          [args.automation.account_id, args.automation.user_id, cfg.pipeline_id, cfg.stage_id,
+            args.contactId, interpolate(cfg.title, args), cfg.value ?? 0, acct?.default_currency ?? 'USD'],
+        ),
+      )
       return 'deal created'
     }
 

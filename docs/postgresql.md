@@ -1,9 +1,10 @@
 # PostgreSQL migration
 
 The migration is moving from Supabase to a private PostgreSQL 17 database.
-Session 2 adds the database foundation and session 3 adds PostgreSQL-backed
-authentication. CRM tables and application repositories remain on the existing
-Supabase path until their later vertical slices are migrated.
+Session 2 adds the database foundation, session 3 adds PostgreSQL-backed
+authentication, and session 4 stages PostgreSQL APIs for CRM data. This is
+not yet a complete data cutover: existing records and several background or
+Meta integration paths still use Supabase.
 
 ## Database roles
 
@@ -21,6 +22,12 @@ Apply the authentication migration after the foundation:
 psql "$env:DATABASE_URL" -v ON_ERROR_STOP=1 -f db\migrations\0002_postgresql_authentication.sql
 ```
 
+Apply the contacts migration after authentication:
+
+```powershell
+psql "$env:DATABASE_URL" -v ON_ERROR_STOP=1 -f db\migrations\0003_postgresql_contacts.sql
+```
+
 It creates the restricted `wacrm_auth` login role. Set its password through
 the deployment secret manager or an interactive administrator session, then
 provide a connection URL for that role as `AUTH_DATABASE_URL`. Do not give
@@ -30,12 +37,30 @@ database creators, role creators, replication roles, or RLS bypass roles.
 
 The runtime roles must not apply migrations. Grant each new table and function
 explicitly in its migration.
+Set the runtime role passwords through an interactive administrator session
+or the deployment secret manager; do not put them in migration files or
+command arguments. For Laragon, use `\password wacrm_app` and
+`\password wacrm_auth` in an administrator `psql` session, then use each
+role's connection URL in `.env.local`.
 
 ## Authentication setup
 
 Configure these server-side environment variables before starting the app:
 
 - `AUTH_DATABASE_URL`: PostgreSQL connection URL for `wacrm_auth`.
+- `APP_DATABASE_URL`: PostgreSQL connection URL for `wacrm_app`; required by
+  the CRM APIs. The application opens a transaction and establishes its
+  verified tenant context on the same connection for every request.
+- `WORKER_DATABASE_URL`: PostgreSQL connection URL for `wacrm_worker`; used
+  only by trusted server-side webhook/media jobs. It is not exposed to browser
+  code. The worker context function derives the account owner from PostgreSQL.
+- `MEDIA_STORAGE_ROOT`: absolute persistent directory outside the application
+  directory. Docker Compose stores files in its `wacrm_media` named volume at
+  `/var/lib/wacrm/media`; local development must configure a separate absolute
+  path. Back up this directory together with PostgreSQL metadata.
+- `STORAGE_SIGNING_SECRET`: at least 32 random bytes used for short-lived,
+  account-scoped Meta media URLs. Keep it separate from source code and rotate
+  it only with awareness that outstanding links immediately stop working.
 - `BETTER_AUTH_SECRET`: random secret of at least 32 characters.
 - `BETTER_AUTH_URL`: canonical site origin, with no path; alternatively set
   `NEXT_PUBLIC_SITE_URL`.
@@ -43,7 +68,43 @@ Configure these server-side environment variables before starting the app:
   SMTP transport and sender used for emailed invitations and password resets.
   Port 465 uses implicit TLS; other ports require STARTTLS.
 
-After applying both migrations and configuring the environment, run
+Apply the media metadata migration after contacts:
+
+```powershell
+psql "$env:DATABASE_URL" -v ON_ERROR_STOP=1 -f db\migrations\0004_postgresql_media_storage.sql
+```
+
+The pipeline schema follows the media migration:
+
+```powershell
+psql "$env:DATABASE_URL" -v ON_ERROR_STOP=1 -f db\migrations\0005_postgresql_pipelines.sql
+```
+
+This creates separate PostgreSQL pipeline, stage, and deal tables with
+account-scoped foreign keys and role-gated RLS. The pipeline UI uses these
+tables through authenticated APIs; admins manage pipelines and stages, while
+agents can manage deals. Default stages are created atomically for an empty
+account by an admin. This migration does **not** copy existing Supabase records.
+Legacy automation dispatch and non-pipeline dashboard metrics still depend on
+Supabase. Do not treat this as a complete data migration until those
+dependencies and existing records are migrated.
+
+The dashboard combines PostgreSQL pipeline API results with the transitional
+Supabase RPC `dashboard_overview_without_pipeline` for other metrics. Apply
+`supabase/migrations/061_dashboard_without_pipeline.sql` after legacy migration
+060 before using this version of the dashboard; there is no fallback to the
+old RPC, which reads legacy pipeline tables. The transitional RPC still requires
+an authenticated Supabase session for the same account. Better Auth does not
+provide one, so non-pipeline dashboard metrics cannot work with a
+PostgreSQL-only session until the remaining dashboard data is migrated.
+
+After applying the pipeline migration, apply the account-preferences migration:
+
+```powershell
+psql "$env:DATABASE_URL" -v ON_ERROR_STOP=1 -f db\migrations\0006_postgresql_account_settings.sql
+```
+
+After applying the required migrations and configuring the environment, run
 `npm run auth:bootstrap` once in an interactive terminal. It prompts for the
 first owner's email, account name, and a hidden password. Bootstrap is
 one-time and fail-closed: if the process fails after initialization begins,
@@ -53,12 +114,63 @@ created from an email-bound, single-use admin invitation.
 
 ## Staged CRM limitation
 
-This session migrates authentication, invitations, account membership roles,
-and ownership management only. Existing CRM data and many of its API routes
-still use Supabase, so PostgreSQL-authenticated users will not yet be able to
-use those Supabase-backed features. Keep the existing Supabase configuration
-until those later migration sessions are complete; PostgreSQL identity is
-never forwarded to Supabase as an authenticated identity.
+The contacts list, detail, CSV import, notes, custom fields and tag management
+use PostgreSQL-backed APIs after migration 0003 and `APP_DATABASE_URL` are
+configured. Viewer access is read-only, agents may edit contacts and their
+values, and admins manage tag and field definitions. Note deletion is limited
+to the author or an admin. Import automatically creates missing tags only for
+admins; agents can assign existing tags. Other parts of the CRM still use
+legacy data paths. PostgreSQL tag additions do not
+dispatch the legacy Supabase-backed tag automation engine; that integration
+requires the automation migration. Keep the Supabase configuration until all
+dependent features are migrated; PostgreSQL identity is never forwarded to
+Supabase as an authenticated identity. Account preferences use migration 0006,
+but WhatsApp configuration and message-template settings, including Meta
+connection checks, still use Supabase. The PostgreSQL CRM migrations create
+new tables and APIs; they do not import existing contacts, conversations,
+messages, deals, or notification history.
+
+Migration `0007_postgresql_inbox.sql` and the inbox UI are **not a complete
+cutover**: the UI polls PostgreSQL for conversations, messages and reactions;
+inbox sends and business reactions persist there too. Existing conversations
+and messages are not imported, and inbound webhook processing still writes
+the legacy tables. Inbound messages and customer reactions therefore do not
+appear in the PostgreSQL inbox. Webhook delivery statuses currently update
+both stores; PostgreSQL parks statuses that arrive before a sent row exists.
+Do not deploy this partial slice as a working inbox until data import and
+inbound writers are migrated together.
+WhatsApp configuration and templates are still read from Supabase using the
+same account UUID, and flow/automation/AI processing still depends on legacy
+contact and conversation rows. In particular, account IDs must be migrated
+consistently and the legacy automation dependencies need a coordinated
+cutover. Worker credentials are required for status reconciliation. A
+PostgreSQL status failure is logged but does not stop existing broadcast and
+legacy status handling; webhook acknowledgement precedes processing.
+`app.conversations.account_id` identifies the tenant,
+`user_id` is the recorded creating/system user and `assigned_agent_id`
+references an account member. Conversation and message reads and conversation
+updates use PostgreSQL APIs; the inbox polls for changes because PostgreSQL
+does not provide the previous Supabase Realtime feed. The staged assignment
+mutation is `PATCH /api/crm/inbox/conversations/[id]` with
+`{ "assigned_agent_id": <uuid or null> }`; it requires agent access and
+validates membership.
+After the preceding migrations, the schema can be staged with
+`psql "$env:DATABASE_URL" -v ON_ERROR_STOP=1 -f db\migrations\0007_postgresql_inbox.sql`.
+On an isolated database, run
+`psql "$env:DATABASE_URL" -v ON_ERROR_STOP=1 -f db\tests\inbox-isolation.sql`
+to check the inbox tenant, role and membership constraints.
+
+Apply the notifications migration after the inbox schema:
+
+```powershell
+psql "$env:DATABASE_URL" -v ON_ERROR_STOP=1 -f db\migrations\0008_postgresql_notifications.sql
+```
+
+Conversation assignments create account- and recipient-scoped PostgreSQL
+notifications. The notification page and unread badge use authenticated APIs
+and poll every 30 seconds. Inbound webhook messages and customer reactions
+still write to Supabase; webhook delivery statuses update both stores. Existing
+conversations, messages, and notification history are not imported.
 
 ## Tenant context
 
@@ -74,6 +186,32 @@ The function verifies membership before setting both values transaction-locally.
 Every tenant-scoped query must run on that same checked-out connection and
 transaction. Do not use a session-level `SET`, and do not accept an account ID
 from the browser as authorization.
+
+## Persistent media storage
+
+The media API writes files under `MEDIA_STORAGE_ROOT/<account-uuid>/<object-uuid>`
+and stores only the generated relative path, account, uploader, category, MIME
+type, original display name, size, and an opaque UUID in PostgreSQL. User
+filenames never become filesystem paths. Reads require authenticated account
+membership; deletion is limited to the uploader or an account admin. Responses
+stream with byte-range support, safe content headers, `nosniff`, and private
+no-store caching.
+
+Durable references use `wacrm-media://<object-uuid>`. They are not public URLs
+and must remain the value stored in message/template/flow data. Browser
+rendering resolves the reference through the authenticated `/api/media/objects`
+route. WhatsApp sends generate a five-minute signed URL from the verified
+account and object ID at send time; the signed endpoint verifies its signature,
+expiry, and current object metadata. Deleting the object revokes outstanding
+links. Caller-supplied public template URLs continue through the existing SSRF
+guard and are never treated as internal objects.
+
+The migration requires a `wacrm_worker` URL for webhook mirroring. The worker
+function sets transaction-local account context only after deriving the account
+owner from PostgreSQL. Inbound webhook mirroring remains best-effort so a
+storage outage does not make Meta retry all downstream message processing;
+the existing authenticated Meta proxy remains the fallback until its media
+retention expires.
 
 ## Isolation test
 
@@ -91,3 +229,38 @@ run against a shared or production database.
 The `vector` extension is required by the foundation migration. If the target
 PostgreSQL installation cannot create it, stop and install a pgvector-enabled
 PostgreSQL image/package rather than silently disabling semantic-search support.
+
+The media isolation test checks account-scoped reads and role-gated media
+creation after migrations 0001–0004:
+
+```powershell
+psql "$env:DATABASE_URL" -v ON_ERROR_STOP=1 -f db\tests\media-storage-isolation.sql
+```
+
+Then verify the worker-only context and inbound-media policy using the actual
+`wacrm_worker` login URL (not `SET ROLE` from an administrator):
+
+```powershell
+psql "$env:WORKER_DATABASE_URL" -v ON_ERROR_STOP=1 -f db\tests\media-storage-worker-isolation.sql
+```
+
+The account-settings test checks account isolation and admin-only updates
+after migration 0006:
+
+```powershell
+psql "$env:DATABASE_URL" -v ON_ERROR_STOP=1 -f db\tests\account-settings-isolation.sql
+```
+
+The pipeline isolation test covers tenant reads, role permissions, relationship
+constraints, status timestamps, and deletion behavior after migrations 0001–0005:
+
+```powershell
+psql "$env:DATABASE_URL" -v ON_ERROR_STOP=1 -f db\tests\pipelines-isolation.sql
+```
+
+The notifications isolation test checks assignment creation, recipient-only
+reads and updates, and account scoping after migrations 0001–0008:
+
+```powershell
+psql "$env:DATABASE_URL" -v ON_ERROR_STOP=1 -f db\tests\notifications-isolation.sql
+```

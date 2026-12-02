@@ -15,8 +15,13 @@ vi.mock("next/headers", () => ({
   headers: async () => new Headers(),
 }));
 
-const { getCurrentAccount, requireRole, UnauthorizedError, ForbiddenError } =
-  await import("./account");
+const {
+  getCurrentAccount,
+  getCurrentPostgresAccount,
+  requireRole,
+  UnauthorizedError,
+  ForbiddenError,
+} = await import("./account");
 
 afterEach(() => {
   vi.clearAllMocks();
@@ -30,6 +35,36 @@ beforeEach(() => {
 });
 
 describe("getCurrentAccount", () => {
+  it("resolves PostgreSQL-only callers without creating a legacy Supabase client", async () => {
+    delete process.env.NEXT_PUBLIC_SUPABASE_URL;
+    delete process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+    getSession.mockResolvedValue({
+      user: {
+        id: "00000000-0000-0000-0000-000000000001",
+        email: "owner@example.test",
+        name: "Owner",
+        image: null,
+        createdAt: new Date("2026-01-01T00:00:00.000Z"),
+      },
+    });
+    query.mockResolvedValue({
+      rows: [
+        {
+          account_id: "10000000-0000-0000-0000-000000000001",
+          account_name: "Acme",
+          account_role: "owner",
+          default_currency: "EUR",
+        },
+      ],
+    });
+
+    await expect(getCurrentPostgresAccount()).resolves.toMatchObject({
+      userId: "00000000-0000-0000-0000-000000000001",
+      accountId: "10000000-0000-0000-0000-000000000001",
+      role: "owner",
+    });
+  });
+
   it("uses the PostgreSQL identity to resolve the account role", async () => {
     getSession.mockResolvedValue({
       user: {
@@ -46,6 +81,7 @@ describe("getCurrentAccount", () => {
           account_id: "10000000-0000-0000-0000-000000000001",
           account_name: "Acme",
           account_role: "owner",
+          default_currency: "EUR",
         },
       ],
     });
@@ -54,10 +90,10 @@ describe("getCurrentAccount", () => {
       userId: "00000000-0000-0000-0000-000000000001",
       accountId: "10000000-0000-0000-0000-000000000001",
       role: "owner",
-      account: { name: "Acme" },
+      account: { name: "Acme", default_currency: "EUR" },
     });
     expect(query).toHaveBeenCalledWith(
-      "SELECT * FROM app.auth_account_context($1::uuid)",
+      "SELECT * FROM app.auth_account_context_with_settings($1::uuid)",
       ["00000000-0000-0000-0000-000000000001"],
     );
   });

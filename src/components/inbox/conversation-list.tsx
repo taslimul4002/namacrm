@@ -1,11 +1,11 @@
 "use client";
 
 import { useState, useEffect, useCallback, useMemo, useRef } from "react";
-import { createClient } from "@/lib/supabase/client";
+import { fetchInboxConversations } from "@/lib/inbox/api";
+import { fetchContactTags } from "@/lib/contacts/api";
+import { mediaObjectUrl } from "@/lib/storage/media-reference";
 import {
-  CONVERSATION_SELECT,
   matchesContactFilters,
-  normalizeConversations,
 } from "@/lib/inbox/conversations";
 import { applyInboxFilter, type InboxFilter } from "@/lib/inbox/inbox-filters";
 import { cn } from "@/lib/utils";
@@ -101,31 +101,17 @@ export function ConversationList({
   });
 
   useEffect(() => {
-    const supabase = createClient();
     let cancelled = false;
 
     (async () => {
-      const { data, error } = await supabase
-        .from("conversations")
-        .select(CONVERSATION_SELECT)
-        .order("last_message_at", { ascending: false });
-
-      if (cancelled) return;
-
-      if (error) {
-        // Supabase errors have non-enumerable properties — log fields explicitly
-        console.error("Failed to fetch conversations:", {
-          message: error.message,
-          details: error.details,
-          hint: error.hint,
-          code: error.code,
-        });
-        setLoading(false);
-        return;
+      try {
+        const data = await fetchInboxConversations();
+        if (!cancelled) onConversationsLoadedRef.current(data);
+      } catch (error) {
+        if (!cancelled) console.error("Failed to fetch conversations:", error);
+      } finally {
+        if (!cancelled) setLoading(false);
       }
-
-      onConversationsLoadedRef.current(normalizeConversations(data ?? []));
-      setLoading(false);
     })();
 
     return () => {
@@ -139,11 +125,14 @@ export function ConversationList({
   // Tag definitions for the filter picker — loaded once so labels/colours
   // stay stable regardless of which conversations happen to be loaded.
   useEffect(() => {
-    const supabase = createClient();
     let cancelled = false;
     (async () => {
-      const { data } = await supabase.from("tags").select("*").order("name");
-      if (!cancelled && data) setTags(data as Tag[]);
+      try {
+        const data = await fetchContactTags();
+        if (!cancelled) setTags(data);
+      } catch (error) {
+        if (!cancelled) console.error("Failed to fetch tags:", error);
+      }
     })();
     return () => {
       cancelled = true;
@@ -468,7 +457,7 @@ function ConversationItem({
       <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-muted text-sm font-medium text-foreground">
         {contact?.avatar_url ? (
           <img
-            src={contact.avatar_url}
+            src={mediaObjectUrl(contact.avatar_url)}
             alt={displayName}
             className="h-10 w-10 rounded-full object-cover"
           />

@@ -49,6 +49,15 @@ import {
   templateContentText,
   templateHeaderMediaUrl,
 } from '@/lib/whatsapp/template-body';
+import { createMetaMediaUrl } from '@/lib/storage/media-store';
+import { isMediaObjectReference } from '@/lib/storage/media-reference';
+import type { TenantIdentity } from '@/lib/postgres/tenant-transaction';
+import {
+  getSendConversation,
+  getSendReply,
+  persistSentMessage,
+  updateSendContactPhone,
+} from '@/lib/inbox/send-repository';
 
 export const MEDIA_KINDS = ['image', 'video', 'document', 'audio'] as const;
 export const VALID_MESSAGE_TYPES = [
@@ -72,6 +81,14 @@ export class SendMessageError extends Error {
     this.code = code;
     this.status = status;
   }
+}
+
+async function metaReadyMediaReference(
+  accountId: string,
+  value: string | null | undefined
+): Promise<string | null | undefined> {
+  if (!value || !isMediaObjectReference(value)) return value;
+  return createMetaMediaUrl(accountId, value);
 }
 
 export interface SendMessageParams {
@@ -189,7 +206,8 @@ export function validateSendMessageParams(params: {
 export async function sendMessageToConversation(
   db: SupabaseClient,
   accountId: string,
-  params: SendMessageParams
+  params: SendMessageParams,
+  postgresIdentity?: TenantIdentity,
 ): Promise<SendMessageResult> {
   const {
     conversationId,
@@ -225,14 +243,18 @@ export async function sendMessageToConversation(
   const isMediaKind = (MEDIA_KINDS as readonly string[]).includes(messageType);
 
   // Conversation + contact, account-scoped.
-  const { data: conversation, error: convError } = await db
-    .from('conversations')
-    .select('*, contact:contacts(*)')
-    .eq('id', conversationId)
-    .eq('account_id', accountId)
-    .single();
+  if (postgresIdentity && postgresIdentity.accountId !== accountId) {
+    throw new SendMessageError('not_found', 'Conversation not found', 404);
+  }
+  const conversation = postgresIdentity
+    ? await getSendConversation(postgresIdentity, conversationId)
+    : (await db.from('conversations')
+        .select('*, contact:contacts(*)')
+        .eq('id', conversationId)
+        .eq('account_id', accountId)
+        .single()).data;
 
-  if (convError || !conversation) {
+  if (!conversation) {
     throw new SendMessageError('not_found', 'Conversation not found', 404);
   }
 
@@ -296,14 +318,15 @@ export async function sendMessageToConversation(
   // messages they can't see by guessing UUIDs.
   let contextMessageId: string | undefined;
   if (replyToMessageId) {
-    const { data: parent, error: parentError } = await db
-      .from('messages')
-      .select('message_id, conversation_id')
-      .eq('id', replyToMessageId)
-      .eq('conversation_id', conversationId)
-      .maybeSingle();
+    const parent = postgresIdentity
+      ? await getSendReply(postgresIdentity, conversationId, replyToMessageId)
+      : (await db.from('messages')
+          .select('message_id, conversation_id')
+          .eq('id', replyToMessageId)
+          .eq('conversation_id', conversationId)
+          .maybeSingle()).data;
 
-    if (parentError || !parent) {
+    if (!parent) {
       throw new SendMessageError(
         'bad_request',
         'reply_to_message_id not found in this conversation',
@@ -345,26 +368,57 @@ export async function sendMessageToConversation(
 
   const attempt = async (phone: string): Promise<string> => {
     if (messageType === 'template') {
+      const metaTemplate =
+        templateRow?.header_media_url &&
+        isMediaObjectReference(templateRow.header_media_url)
+          ? {
+              ...templateRow,
+              header_media_url:
+                (await metaReadyMediaReference(
+                  accountId,
+                  templateRow.header_media_url
+                )) ?? undefined,
+            }
+          : templateRow;
+      const metaMessageParams =
+        templateMessageParams &&
+        typeof templateMessageParams === 'object' &&
+        !Array.isArray(templateMessageParams) &&
+        typeof (templateMessageParams as Record<string, unknown>)
+          .headerMediaUrl === 'string'
+          ? {
+              ...(templateMessageParams as Record<string, unknown>),
+              headerMediaUrl: await metaReadyMediaReference(
+                accountId,
+                (templateMessageParams as Record<string, string>)
+                  .headerMediaUrl
+              ),
+            }
+          : templateMessageParams;
       const result = await sendTemplateMessage({
         phoneNumberId: config.phone_number_id,
         accessToken,
         to: phone,
         templateName: templateName!,
         language: sendLanguage,
-        template: templateRow ?? undefined,
-        messageParams: templateMessageParams ?? undefined,
+        template: metaTemplate ?? undefined,
+        messageParams: metaMessageParams ?? undefined,
         params: templateParams || [],
         contextMessageId,
       });
       return result.messageId;
     }
     if (isMediaKind) {
+      const metaMediaUrl =
+        mediaUrl && isMediaObjectReference(mediaUrl)
+          ? await createMetaMediaUrl(accountId, mediaUrl)
+          : mediaUrl!;
       const result = await sendMediaMessage({
         phoneNumberId: config.phone_number_id,
         accessToken,
         to: phone,
         kind: messageType as MediaKind,
-        link: mediaUrl!,
+        link: metaMediaUrl,
         caption: contentText || undefined,
         filename: filename || undefined,
         contextMessageId,
@@ -450,10 +504,18 @@ export async function sendMessageToConversation(
     console.log(
       `[send-message] Auto-corrected contact phone: ${sanitizedPhone} → ${workingPhone}`
     );
-    await db
-      .from('contacts')
-      .update({ phone: workingPhone })
-      .eq('id', contact.id);
+    if (postgresIdentity) {
+      try {
+        await updateSendContactPhone(postgresIdentity, contact.id, workingPhone);
+      } catch (error) {
+        console.error('[send-message] contact phone update failed:', error);
+      }
+    } else {
+      await db
+        .from('contacts')
+        .update({ phone: workingPhone })
+        .eq('id', contact.id);
+    }
   }
 
   // Persist the sent message. Field names MUST match the messages
@@ -477,9 +539,40 @@ export async function sendMessageToConversation(
           )
         : (contentText ?? null);
 
-  const { data: messageRecord, error: msgError } = await db
-    .from('messages')
-    .insert({
+  const lastMessageText =
+    messageType === 'interactive'
+      ? interactivePayloadPreviewText(interactivePayload!)
+      : persistedText || `[${messageType}]`;
+
+  let messageRecord: { id: string };
+  if (postgresIdentity) {
+    try {
+      messageRecord = await persistSentMessage(postgresIdentity, {
+        conversationId,
+        senderId: postgresIdentity.userId,
+        contentType: messageType,
+        contentText: persistedText,
+        mediaUrl: messageType === 'template'
+          ? templateHeaderMediaUrl(templateRow, templateMessageParams) ?? null
+          : mediaUrl || null,
+        templateName: templateName || null,
+        interactivePayload: messageType === 'interactive' ? interactivePayload ?? null : null,
+        whatsappMessageId: waMessageId,
+        replyToMessageId: replyToMessageId || null,
+        preview: lastMessageText,
+      });
+    } catch (error) {
+      console.error('[send-message] error inserting sent message:', error);
+      throw new SendMessageError(
+        'db_error',
+        'Message sent to Meta but failed to save to DB',
+        500,
+      );
+    }
+  } else {
+    const { data, error: msgError } = await db
+      .from('messages')
+      .insert({
       conversation_id: conversationId,
       sender_type: 'agent',
       sender_id: senderId ?? null,
@@ -496,33 +589,28 @@ export async function sendMessageToConversation(
       status: 'sent',
       reply_to_message_id: replyToMessageId || null,
     })
-    .select()
-    .single();
+      .select()
+      .single();
 
-  if (msgError) {
-    console.error('[send-message] error inserting sent message:', msgError);
-    throw new SendMessageError(
-      'db_error',
-      `Message sent to Meta but failed to save to DB: ${msgError.message}`,
-      500
-    );
+    if (msgError || !data) {
+      console.error('[send-message] error inserting sent message:', msgError);
+      throw new SendMessageError(
+        'db_error',
+        `Message sent to Meta but failed to save to DB: ${msgError?.message ?? 'unknown error'}`,
+        500
+      );
+    }
+    messageRecord = data;
+    await applyPendingMessageStatuses(supabaseAdmin(), accountId, waMessageId);
+    await db
+      .from('conversations')
+      .update({
+        last_message_text: lastMessageText,
+        last_message_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', conversationId);
   }
-
-  await applyPendingMessageStatuses(supabaseAdmin(), accountId, waMessageId);
-
-  const lastMessageText =
-    messageType === 'interactive'
-      ? interactivePayloadPreviewText(interactivePayload!)
-      : persistedText || `[${messageType}]`;
-
-  await db
-    .from('conversations')
-    .update({
-      last_message_text: lastMessageText,
-      last_message_at: new Date().toISOString(),
-      updated_at: new Date().toISOString(),
-    })
-    .eq('id', conversationId);
 
   // Pause any active Flow run for this contact — the agent stepping in
   // is the strongest "yield, human is here" signal. Best-effort.

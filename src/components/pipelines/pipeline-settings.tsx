@@ -16,10 +16,9 @@ import {
   verticalListSortingStrategy,
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
-import { createClient } from "@/lib/supabase/client";
+import { pipelineAction, PipelineRequestError } from "@/lib/pipelines/api";
 import type { Pipeline, PipelineStage } from "@/types";
 import {
-  buildStageUpdateRows,
   reconcileStages,
   sortByPosition,
 } from "@/lib/pipelines/stage-sync";
@@ -75,7 +74,6 @@ export function PipelineSettings({
   onCreateNewPipeline,
 }: PipelineSettingsProps) {
   const t = useTranslations("Pipelines.settings");
-  const supabase = createClient();
 
   const [name, setName] = useState(pipeline.name);
   const [localStages, setLocalStages] = useState<PipelineStage[]>(stages);
@@ -121,36 +119,14 @@ export function PipelineSettings({
   async function handleSave() {
     setSaving(true);
 
-    const existing = await supabase
-      .from("pipeline_stages")
-      .select("id")
-      .eq("pipeline_id", pipeline.id);
-    if (existing.error) {
+    try {
+      await pipelineAction("savePipeline", { id: pipeline.id, name: name.trim(), stages: localStages });
+    } catch {
       setSaving(false);
       toast.error(t("toastFailedSave"));
       return;
     }
-    const existingIds = new Set((existing.data ?? []).map((row) => row.id as string));
-
-    // One upsert for all stages — batches N stage writes into a single
-    // round-trip. Previous implementation did N sequential UPDATEs which
-    // latency-scaled linearly with stage count.
-    const stageRows = buildStageUpdateRows(localStages, existingIds);
-
-    const [renameRes, stagesRes] = await Promise.all([
-      supabase
-        .from("pipelines")
-        .update({ name: name.trim() })
-        .eq("id", pipeline.id),
-      supabase.from("pipeline_stages").upsert(stageRows, { onConflict: "id" }),
-    ]);
-
     setSaving(false);
-
-    if (renameRes.error || stagesRes.error) {
-      toast.error(t("toastFailedSave"));
-      return;
-    }
 
     onOpenChange(false);
     onPipelinesChanged();
@@ -161,42 +137,26 @@ export function PipelineSettings({
   async function handleAddStage() {
     const trimmed = newStageName.trim();
     if (!trimmed) return;
-    const { data, error } = await supabase
-      .from("pipeline_stages")
-      .insert({
-        pipeline_id: pipeline.id,
-        name: trimmed,
-        color: newStageColor,
-        position: localStages.length,
-      })
-      .select()
-      .single();
-    if (error || !data) {
+    try {
+      const { stage } = await pipelineAction<{ stage: PipelineStage }>("addStage", {
+        pipelineId: pipeline.id, name: trimmed, color: newStageColor, position: localStages.length,
+      });
+      setLocalStages((current) => [...current, stage]);
+    } catch {
       toast.error(t("toastFailedAddStage"));
       return;
     }
-    setLocalStages((current) => [...current, data as PipelineStage]);
     setNewStageName("");
     setNewStageColor(STAGE_COLORS[(localStages.length + 1) % STAGE_COLORS.length]);
     onStagesChanged();
   }
 
   async function handleRemoveStage(stageId: string) {
-    // Refuse to delete if deals still reference the stage (FK would fail).
-    const { count } = await supabase
-      .from("deals")
-      .select("id", { count: "exact", head: true })
-      .eq("stage_id", stageId);
-    if (count && count > 0) {
-      toast.error(t("toastMoveOrDeleteDeals"));
-      return;
-    }
-    const { error } = await supabase
-      .from("pipeline_stages")
-      .delete()
-      .eq("id", stageId);
-    if (error) {
-      toast.error(t("toastFailedDeleteStage"));
+    try {
+      await pipelineAction("deleteStage", { id: stageId });
+    } catch (error) {
+      toast.error(t(error instanceof PipelineRequestError && error.status === 409
+        ? "toastMoveOrDeleteDeals" : "toastFailedDeleteStage"));
       return;
     }
     setLocalStages((current) => current.filter((s) => s.id !== stageId));
@@ -205,16 +165,14 @@ export function PipelineSettings({
 
   async function handleDeletePipeline() {
     setDeleting(true);
-    // ON DELETE CASCADE handles deals + stages.
-    const { error } = await supabase
-      .from("pipelines")
-      .delete()
-      .eq("id", pipeline.id);
-    setDeleting(false);
-    if (error) {
+    try {
+      await pipelineAction("deletePipeline", { id: pipeline.id });
+    } catch {
+      setDeleting(false);
       toast.error(t("toastFailedDeletePipeline"));
       return;
     }
+    setDeleting(false);
     onOpenChange(false);
     onPipelinesChanged();
     toast.success(t("toastDeleted"));

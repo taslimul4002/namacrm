@@ -11,6 +11,7 @@
 
 import { isBusinessScopedUserId } from './wa-identity'
 import { getT } from '@/lib/i18n/translate'
+import { BodyTooLargeError, readCappedBody } from '@/lib/storage/media-upload-body'
 
 const ti = getT('Validation.interactive')
 
@@ -1239,6 +1240,7 @@ export async function getMediaUrl(
 export interface DownloadMediaArgs {
   downloadUrl: string
   accessToken: string
+  maxBytes?: number
 }
 
 /**
@@ -1248,7 +1250,7 @@ export interface DownloadMediaArgs {
 export async function downloadMedia(
   args: DownloadMediaArgs
 ): Promise<{ buffer: Buffer; contentType: string }> {
-  const { downloadUrl, accessToken } = args
+  const { downloadUrl, accessToken, maxBytes } = args
   const response = await fetch(downloadUrl, {
     headers: { Authorization: `Bearer ${accessToken}` },
   })
@@ -1257,6 +1259,18 @@ export async function downloadMedia(
   }
   const contentType =
     response.headers.get('content-type') || 'application/octet-stream'
-  const buffer = Buffer.from(await response.arrayBuffer())
+  const declaredSize = Number(response.headers.get('content-length'))
+  if (
+    maxBytes !== undefined &&
+    Number.isFinite(declaredSize) &&
+    declaredSize > maxBytes
+  ) {
+    throw new BodyTooLargeError()
+  }
+  const bytes =
+    maxBytes === undefined
+      ? new Uint8Array(await response.arrayBuffer())
+      : await readCappedBody(response.body, maxBytes)
+  const buffer = Buffer.from(bytes)
   return { buffer, contentType }
 }

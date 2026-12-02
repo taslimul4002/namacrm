@@ -2373,6 +2373,7 @@
     "markAllRead": "Marcar todas como lidas",
     "markReadFailed": "Falha ao marcar a notificação como lida",
     "markAllFailed": "Falha ao marcar todas como lidas",
+    "loadFailed": "Não foi possível carregar as notificações",
     "retry": "Tentar novamente",
     "emptyTitle": "Nenhuma notificação ainda",
     "emptyDesc": "Você verá um alerta aqui quando alguém atribuir uma conversa a você.",
@@ -2569,7 +2570,8 @@
   "LibErrors": {
     "upload": {
       "notSignedIn": "Você não está conectado.",
-      "accountUnresolved": "Não foi possível identificar sua conta."
+      "accountUnresolved": "Não foi possível identificar sua conta.",
+      "failed": "Falha ao enviar ou excluir a mídia."
     },
     "media": {
       "noAttachment": "Esta mensagem não tem anexo."

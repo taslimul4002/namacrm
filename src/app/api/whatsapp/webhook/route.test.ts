@@ -8,6 +8,7 @@ const h = vi.hoisted(() => ({
   dispatchInboundToAiReply: vi.fn(),
   dispatchWebhookEvent: vi.fn(),
   applyMessageStatus: vi.fn(),
+  applyPostgresMessageStatus: vi.fn(),
   state: {
     // Result the message upsert's .select() resolves to. A genuine insert
     // returns the row; a replayed delivery conflicts and returns [].
@@ -24,14 +25,15 @@ const h = vi.hoisted(() => ({
     automationCompleted: 0,
     /** whatsapp_config.mirror_inbound_media for the matched row (#466). */
     mirrorInboundMedia: true as boolean | undefined,
-    /** Objects the inbound-media mirror pushed into chat-media. */
+    /** Objects the inbound-media mirror persisted through the worker role. */
     storageUploads: [] as {
-      bucket: string
-      path: string
-      options: { contentType?: string }
+      accountId: string
+      mediaId: string
+      contentType: string
+      originalName: string
     }[],
-    /** Error the next storage upload resolves with, if any. */
-    storageUploadError: null as { message: string } | null,
+    /** Error the next storage write throws, if any. */
+    storageUploadError: null as Error | null,
     /** Row `findContactByWaUserId` resolves for a BSUID lookup (#519). */
     contactByWaUserId: null as Record<string, unknown> | null,
     /** Rows inserted into `contacts`. */
@@ -213,25 +215,32 @@ vi.mock('@supabase/supabase-js', () => ({
       h.state.rpcCalls.push({ name, args })
       return Promise.resolve({ data: null, error: null })
     },
-    // Service-role Storage, used by the inbound-media mirror (#466).
-    storage: {
-      from(bucket: string) {
-        return {
-          upload: (
-            path: string,
-            _body: unknown,
-            options: { contentType?: string },
-          ) => {
-            h.state.storageUploads.push({ bucket, path, options })
-            return Promise.resolve({ error: h.state.storageUploadError })
-          },
-          getPublicUrl: (path: string) => ({
-            data: { publicUrl: `https://cdn.test/${bucket}/${path}` },
-          }),
-        }
-      },
-    },
   }),
+}))
+
+vi.mock('@/lib/storage/media-store', () => ({
+  storeWorkerMedia: async (
+    accountId: string,
+    input: {
+      category: string
+      sourceKey: string
+      contentType: string
+      originalName: string
+    },
+  ) => {
+    const mediaId = input.sourceKey.replace(/^whatsapp:/, '')
+    h.state.storageUploads.push({
+      accountId,
+      mediaId,
+      contentType: input.contentType,
+      originalName: input.originalName,
+    })
+    if (h.state.storageUploadError) throw h.state.storageUploadError
+    return {
+      id: '10000000-0000-0000-0000-000000000001',
+      mediaRef: 'wacrm-media://10000000-0000-0000-0000-000000000001',
+    }
+  },
 }))
 
 vi.mock('@/lib/whatsapp/encryption', () => ({
@@ -275,6 +284,9 @@ vi.mock('@/lib/webhooks/deliver', () => ({
 }))
 vi.mock('@/lib/whatsapp/message-status-sync', () => ({
   applyMessageStatus: h.applyMessageStatus,
+}))
+vi.mock('@/lib/whatsapp/postgres-message-status', () => ({
+  applyPostgresMessageStatus: h.applyPostgresMessageStatus,
 }))
 
 import { POST } from './route'
@@ -400,6 +412,7 @@ beforeEach(() => {
   h.dispatchInboundToAiReply.mockResolvedValue(undefined)
   h.dispatchWebhookEvent.mockResolvedValue(undefined)
   h.applyMessageStatus.mockResolvedValue([])
+  h.applyPostgresMessageStatus.mockResolvedValue([])
   h.runAutomationsForTrigger.mockImplementation(() => {
     h.state.automationStarted++
     return new Promise<void>((resolve) => {
@@ -583,24 +596,24 @@ describe('inbound webhook: inbound media is mirrored (#466)', () => {
     image: { id: '1234567890123456', mime_type: 'image/jpeg', caption: 'hi' },
   }
 
-  it('stores a durable bucket URL instead of the expiring proxy path', async () => {
+  it('stores a durable internal reference instead of a temporary Meta URL', async () => {
     await runWebhook(IMAGE_MESSAGE)
 
     expect(h.state.storageUploads).toHaveLength(1)
-    expect(h.state.storageUploads[0].bucket).toBe('chat-media')
-    expect(h.state.storageUploads[0].path).toBe(
-      'account-acc-1/inbound/1234567890123456-image-1700000000.jpg',
+    expect(h.state.storageUploads[0].accountId).toBe('acc-1')
+    expect(h.state.storageUploads[0].mediaId).toBe('1234567890123456')
+    expect(h.state.storageUploads[0].originalName).toBe(
+      '1234567890123456-image-1700000000.jpg',
     )
     expect(h.state.upsertCalls[0].row).toMatchObject({
-      media_url:
-        'https://cdn.test/chat-media/account-acc-1/inbound/1234567890123456-image-1700000000.jpg',
+      media_url: 'wacrm-media://10000000-0000-0000-0000-000000000001',
       // Meta's MIME type used to be discarded outright (`void mediaType`).
       media_type: 'image/jpeg',
     })
   })
 
-  it('falls back to the proxy URL when the upload is refused', async () => {
-    h.state.storageUploadError = { message: 'mime type not supported' }
+  it('falls back to the proxy URL when persistent storage fails', async () => {
+    h.state.storageUploadError = new Error('persistent storage unavailable')
 
     await runWebhook(IMAGE_MESSAGE)
 
@@ -674,8 +687,8 @@ describe('inbound webhook: inbound media is mirrored (#466)', () => {
       },
     })
 
-    expect(h.state.storageUploads[0].path).toBe(
-      'account-acc-1/inbound/1234567890123456-invoice.pdf',
+    expect(h.state.storageUploads[0].originalName).toBe(
+      '1234567890123456-invoice.pdf',
     )
   })
 
@@ -1183,6 +1196,10 @@ describe('status webhook: scoped to the receiving number', () => {
       'acc-1',
       expect.objectContaining({ wamid: 'wamid.OUT1' }),
     )
+    expect(h.applyPostgresMessageStatus).toHaveBeenCalledWith(
+      'acc-1',
+      expect.objectContaining({ wamid: 'wamid.OUT1', status: 'delivered' }),
+    )
   })
 
   it('dispatches message.status_updated to that account for each row that advanced', async () => {
@@ -1205,6 +1222,25 @@ describe('status webhook: scoped to the receiving number', () => {
   it('dispatches nothing when the status was stale and moved no row', async () => {
     await runStatusWebhook(DELIVERED)
     expect(h.dispatchWebhookEvent).not.toHaveBeenCalled()
+  })
+
+  it('does not duplicate fan-out for a row present in both stores', async () => {
+    h.applyMessageStatus.mockResolvedValue([{ id: 'm1', conversation_id: 'conv-9' }])
+    h.applyPostgresMessageStatus.mockResolvedValue([{ id: 'm1', conversation_id: 'conv-9' }])
+    await runStatusWebhook(DELIVERED)
+    expect(h.dispatchWebhookEvent).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps legacy status fan-out working when PostgreSQL status handling fails', async () => {
+    h.applyMessageStatus.mockResolvedValue([{ id: 'm1', conversation_id: 'conv-9' }])
+    h.applyPostgresMessageStatus.mockRejectedValue(new Error('database unavailable'))
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      await runStatusWebhook(DELIVERED)
+      expect(h.dispatchWebhookEvent).toHaveBeenCalledTimes(1)
+    } finally {
+      log.mockRestore()
+    }
   })
 })
 

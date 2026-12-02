@@ -2373,6 +2373,7 @@
     "markAllRead": "모두 읽음으로 표시",
     "markReadFailed": "알림을 읽음으로 표시하지 못했습니다",
     "markAllFailed": "모두 읽음으로 표시하지 못했습니다",
+    "loadFailed": "알림을 불러오지 못했습니다",
     "retry": "다시 시도",
     "emptyTitle": "아직 알림이 없습니다",
     "emptyDesc": "누군가 대화를 배정하면 여기에 알림이 표시됩니다.",
@@ -2569,7 +2570,8 @@
   "LibErrors": {
     "upload": {
       "notSignedIn": "로그인되어 있지 않습니다.",
-      "accountUnresolved": "계정을 확인할 수 없습니다."
+      "accountUnresolved": "계정을 확인할 수 없습니다.",
+      "failed": "미디어를 업로드하거나 삭제하지 못했습니다."
     },
     "media": {
       "noAttachment": "이 메시지에는 첨부 파일이 없습니다."

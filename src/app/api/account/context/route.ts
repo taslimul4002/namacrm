@@ -1,10 +1,13 @@
 import { NextResponse } from 'next/server';
 
-import { getCurrentAccount, toErrorResponse } from '@/lib/auth/account';
+import {
+  getCurrentPostgresAccount,
+  toErrorResponse,
+} from '@/lib/auth/account';
 
 export async function GET() {
   try {
-    const ctx = await getCurrentAccount();
+    const ctx = await getCurrentPostgresAccount();
     return NextResponse.json(
       {
         user: ctx.user,

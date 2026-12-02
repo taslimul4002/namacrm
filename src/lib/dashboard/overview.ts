@@ -178,7 +178,7 @@ export async function loadOverview(
   days: OverviewRange,
   timeZone: string,
 ): Promise<DashboardOverview> {
-  const { data, error } = await db.rpc('dashboard_overview', { p_days: days, p_tz: timeZone })
+  const { data, error } = await db.rpc('dashboard_overview_without_pipeline', { p_days: days, p_tz: timeZone })
   if (error) throw error
   return data as DashboardOverview
 }

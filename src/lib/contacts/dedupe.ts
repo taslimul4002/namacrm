@@ -27,7 +27,6 @@ export interface ExistingContact {
   id: string;
   phone: string;
   name?: string | null;
-  [key: string]: unknown;
 }
 
 /**

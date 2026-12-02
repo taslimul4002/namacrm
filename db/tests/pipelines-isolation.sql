@@ -1,0 +1,103 @@
+-- Run only against an isolated PostgreSQL 17 database after migrations 0001–0005.
+-- The invoking role must be able to SET ROLE to wacrm_migrator and wacrm_app.
+\set ON_ERROR_STOP on
+
+BEGIN;
+SET LOCAL ROLE wacrm_migrator;
+INSERT INTO app.users (id, email, name) VALUES
+  ('00000000-0000-0000-0000-000000000501', 'pipeline-owner-a@example.test', 'Owner A'),
+  ('00000000-0000-0000-0000-000000000502', 'pipeline-owner-b@example.test', 'Owner B'),
+  ('00000000-0000-0000-0000-000000000503', 'pipeline-agent-a@example.test', 'Agent A'),
+  ('00000000-0000-0000-0000-000000000504', 'pipeline-viewer-a@example.test', 'Viewer A');
+INSERT INTO app.accounts (id, name, owner_user_id) VALUES
+  ('10000000-0000-0000-0000-000000000501', 'Pipeline A', '00000000-0000-0000-0000-000000000501'),
+  ('10000000-0000-0000-0000-000000000502', 'Pipeline B', '00000000-0000-0000-0000-000000000502');
+INSERT INTO app.account_memberships (account_id, user_id, role) VALUES
+  ('10000000-0000-0000-0000-000000000501', '00000000-0000-0000-0000-000000000501', 'owner'),
+  ('10000000-0000-0000-0000-000000000501', '00000000-0000-0000-0000-000000000503', 'agent'),
+  ('10000000-0000-0000-0000-000000000501', '00000000-0000-0000-0000-000000000504', 'viewer'),
+  ('10000000-0000-0000-0000-000000000502', '00000000-0000-0000-0000-000000000502', 'owner');
+INSERT INTO app.contacts (id, account_id, user_id, phone) VALUES
+  ('20000000-0000-0000-0000-000000000501', '10000000-0000-0000-0000-000000000501', '00000000-0000-0000-0000-000000000501', '+14155550501'),
+  ('20000000-0000-0000-0000-000000000502', '10000000-0000-0000-0000-000000000502', '00000000-0000-0000-0000-000000000502', '+14155550502');
+INSERT INTO app.pipelines (id, account_id, user_id, name) VALUES
+  ('30000000-0000-0000-0000-000000000501', '10000000-0000-0000-0000-000000000501', '00000000-0000-0000-0000-000000000501', 'Pipeline A'),
+  ('30000000-0000-0000-0000-000000000502', '10000000-0000-0000-0000-000000000502', '00000000-0000-0000-0000-000000000502', 'Pipeline B');
+INSERT INTO app.pipeline_stages (id, account_id, pipeline_id, name) VALUES
+  ('40000000-0000-0000-0000-000000000501', '10000000-0000-0000-0000-000000000501', '30000000-0000-0000-0000-000000000501', 'Stage A'),
+  ('40000000-0000-0000-0000-000000000502', '10000000-0000-0000-0000-000000000502', '30000000-0000-0000-0000-000000000502', 'Stage B');
+INSERT INTO app.deals (id, account_id, user_id, pipeline_id, stage_id, contact_id, title) VALUES
+  ('50000000-0000-0000-0000-000000000501', '10000000-0000-0000-0000-000000000501', '00000000-0000-0000-0000-000000000501', '30000000-0000-0000-0000-000000000501', '40000000-0000-0000-0000-000000000501', '20000000-0000-0000-0000-000000000501', 'Deal A'),
+  ('50000000-0000-0000-0000-000000000502', '10000000-0000-0000-0000-000000000502', '00000000-0000-0000-0000-000000000502', '30000000-0000-0000-0000-000000000502', '40000000-0000-0000-0000-000000000502', '20000000-0000-0000-0000-000000000502', 'Deal B');
+
+SET LOCAL ROLE wacrm_app;
+SELECT app.set_tenant_context('00000000-0000-0000-0000-000000000504', '10000000-0000-0000-0000-000000000501');
+DO $$
+BEGIN
+  IF (SELECT count(*) FROM app.pipelines) <> 1
+    OR (SELECT count(*) FROM app.pipeline_stages) <> 1
+    OR (SELECT count(*) FROM app.deals) <> 1 THEN
+    RAISE EXCEPTION 'viewer tenant visibility is incorrect';
+  END IF;
+  BEGIN
+    INSERT INTO app.deals (account_id, user_id, pipeline_id, stage_id, title)
+    VALUES (app.current_account_id(), app.current_user_id(), '30000000-0000-0000-0000-000000000501', '40000000-0000-0000-0000-000000000501', 'Forbidden');
+    RAISE EXCEPTION 'viewer created a deal';
+  EXCEPTION WHEN insufficient_privilege THEN NULL;
+  END;
+  UPDATE app.deals SET title = 'Forbidden' WHERE id = '50000000-0000-0000-0000-000000000501';
+  IF FOUND THEN RAISE EXCEPTION 'viewer updated a deal'; END IF;
+END
+$$;
+
+SELECT app.set_tenant_context('00000000-0000-0000-0000-000000000503', '10000000-0000-0000-0000-000000000501');
+DO $$
+BEGIN
+  BEGIN
+    INSERT INTO app.pipeline_stages (account_id, pipeline_id, name)
+    VALUES (app.current_account_id(), '30000000-0000-0000-0000-000000000501', 'Forbidden');
+    RAISE EXCEPTION 'agent created a stage';
+  EXCEPTION WHEN insufficient_privilege THEN NULL;
+  END;
+  UPDATE app.deals SET status = 'won' WHERE id = '50000000-0000-0000-0000-000000000501';
+  IF NOT FOUND OR NOT EXISTS (SELECT 1 FROM app.deals WHERE status = 'won' AND closed_at IS NOT NULL) THEN
+    RAISE EXCEPTION 'agent could not close deal';
+  END IF;
+  UPDATE app.deals SET status = 'open' WHERE id = '50000000-0000-0000-0000-000000000501';
+  IF EXISTS (SELECT 1 FROM app.deals WHERE closed_at IS NOT NULL) THEN
+    RAISE EXCEPTION 'reopening did not clear closed_at';
+  END IF;
+  BEGIN
+    UPDATE app.deals SET stage_id = '40000000-0000-0000-0000-000000000502'
+    WHERE id = '50000000-0000-0000-0000-000000000501';
+    RAISE EXCEPTION 'cross-account stage was accepted';
+  EXCEPTION WHEN foreign_key_violation THEN NULL;
+  END;
+  BEGIN
+    UPDATE app.deals SET contact_id = '20000000-0000-0000-0000-000000000502'
+    WHERE id = '50000000-0000-0000-0000-000000000501';
+    RAISE EXCEPTION 'cross-account contact was accepted';
+  EXCEPTION WHEN foreign_key_violation THEN NULL;
+  END;
+END
+$$;
+
+SELECT app.set_tenant_context('00000000-0000-0000-0000-000000000501', '10000000-0000-0000-0000-000000000501');
+DO $$
+BEGIN
+  BEGIN
+    DELETE FROM app.pipeline_stages WHERE id = '40000000-0000-0000-0000-000000000501';
+    RAISE EXCEPTION 'stage with deals was deleted';
+  EXCEPTION WHEN foreign_key_violation THEN NULL;
+  END;
+  DELETE FROM app.contacts WHERE id = '20000000-0000-0000-0000-000000000501';
+  IF NOT EXISTS (SELECT 1 FROM app.deals WHERE id = '50000000-0000-0000-0000-000000000501' AND contact_id IS NULL) THEN
+    RAISE EXCEPTION 'contact deletion did not preserve deal';
+  END IF;
+  DELETE FROM app.pipelines WHERE id = '30000000-0000-0000-0000-000000000501';
+  IF EXISTS (SELECT 1 FROM app.deals) OR EXISTS (SELECT 1 FROM app.pipeline_stages) THEN
+    RAISE EXCEPTION 'pipeline cascade did not remove dependent rows';
+  END IF;
+END
+$$;
+ROLLBACK;

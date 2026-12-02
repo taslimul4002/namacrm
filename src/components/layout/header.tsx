@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useAuth } from "@/hooks/use-auth";
+import { mediaObjectUrl } from "@/lib/storage/media-reference";
 import { LogOut, Menu, Settings as SettingsIcon, User } from "lucide-react";
 import {
   Avatar,
@@ -84,7 +85,7 @@ export function Header({ onOpenSidebar }: HeaderProps) {
           <Avatar className="size-8">
             {profile?.avatar_url ? (
               <AvatarImage
-                src={profile.avatar_url}
+                src={mediaObjectUrl(profile.avatar_url)}
                 alt={profile.full_name ?? t("defaultAvatar")}
               />
             ) : null}

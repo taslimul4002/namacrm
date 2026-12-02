@@ -1,7 +1,7 @@
 "use client";
 
-import { useState, useEffect, useRef, useCallback } from "react";
-import { createClient } from "@/lib/supabase/client";
+import { useState, useEffect, useCallback } from "react";
+import { createPipeline, fetchPipelines, fetchDeals, pipelineAction } from "@/lib/pipelines/api";
 import type { Pipeline, PipelineStage, Deal } from "@/types";
 import { PipelineBoard } from "@/components/pipelines/pipeline-board";
 import { PipelineSettings } from "@/components/pipelines/pipeline-settings";
@@ -50,7 +50,6 @@ const SPEC_DEFAULT_STAGES = [
 export default function PipelinesPage() {
   const t = useTranslations("Pipelines.page");
   const tGate = useTranslations("GatedButton");
-  const supabase = createClient();
   const canEditSettings = useCan("edit-settings");
   const canCreateDeals = useCan("send-messages");
   const { accountId } = useAuth();
@@ -73,89 +72,35 @@ export default function PipelinesPage() {
   const [editingDeal, setEditingDeal] = useState<Deal | null>(null);
   const [defaultStageId, setDefaultStageId] = useState<string>("");
 
-  // Guard against double-seeding (React StrictMode double-effect in dev).
-  const seedAttempted = useRef(false);
-
-  const loadPipelines = useCallback(async () => {
-    const { data, error } = await supabase
-      .from("pipelines")
-      .select("*")
-      .order("created_at");
-    if (error) {
-      console.error("Failed to load pipelines:", error.message);
-      return [];
-    }
-    return data ?? [];
-  }, [supabase]);
-
-  const loadStages = useCallback(
-    async (pipelineId: string) => {
-      const { data } = await supabase
-        .from("pipeline_stages")
-        .select("*")
-        .eq("pipeline_id", pipelineId)
-        .order("position");
-      return data ?? [];
-    },
-    [supabase],
-  );
-
-  const loadDeals = useCallback(
-    async (pipelineId: string) => {
-      const { data } = await supabase
-        .from("deals")
-        .select("*, contact:contacts(*), assignee:profiles!deals_assigned_to_fkey(*)")
-        .eq("pipeline_id", pipelineId)
-        .order("created_at", { ascending: false });
-      return (data ?? []) as Deal[];
-    },
-    [supabase],
-  );
-
+  const loadPipelines = useCallback(async () => (await fetchPipelines()).pipelines, []);
+  const loadStages = useCallback(async (pipelineId: string) =>
+    (await fetchPipelines()).stages.filter((stage) => stage.pipeline_id === pipelineId), []);
+  const loadDeals = useCallback(async (pipelineId: string) => fetchDeals({ pipelineId }), []);
+  const defaultStages = useCallback(() => SPEC_DEFAULT_STAGES.map((s) => ({
+    name: t(`defaultStages.${s.nameKey}`), color: s.color,
+  })), [t]);
   const seedDefaultPipeline = useCallback(async (): Promise<Pipeline | null> => {
-    const {
-      data: { session },
-    } = await supabase.auth.getSession();
-    const user = session?.user;
-    if (!user) return null;
-    // pipelines.account_id is NOT NULL post-017 with no DB default.
-    if (!accountId) return null;
-
-    const { data: pipeline, error } = await supabase
-      .from("pipelines")
-      .insert({ user_id: user.id, account_id: accountId, name: t("defaultPipelineName") })
-      .select()
-      .single();
-
-    if (error || !pipeline) {
-      console.error("Failed to seed pipeline:", error?.message);
-      return null;
-    }
-
-    const stagesPayload = SPEC_DEFAULT_STAGES.map((s) => ({
-      pipeline_id: pipeline.id,
-      name: t(`defaultStages.${s.nameKey}`),
-      color: s.color,
-      position: s.position,
-    }));
-    await supabase.from("pipeline_stages").insert(stagesPayload);
-
-    return pipeline as Pipeline;
-  }, [supabase, accountId, t]);
+    if (!accountId || !canEditSettings) return null;
+    return (await createPipeline(t("defaultPipelineName"), defaultStages(), true)).pipeline;
+  }, [accountId, canEditSettings, defaultStages, t]);
 
   // Initial load + seed-if-empty
   useEffect(() => {
     let cancelled = false;
     (async () => {
       setLoading(true);
-      let list = await loadPipelines();
-
-      if (list.length === 0 && accountId && !seedAttempted.current) {
-        seedAttempted.current = true;
-        const seeded = await seedDefaultPipeline();
-        if (seeded) list = await loadPipelines();
+      let list: Pipeline[];
+      try {
+        list = await loadPipelines();
+        if (list.length === 0 && accountId && canEditSettings) {
+          const seeded = await seedDefaultPipeline();
+          if (seeded) list = await loadPipelines();
+        }
+      } catch (error) {
+        console.error("Failed to load pipelines:", error);
+        if (!cancelled) setLoading(false);
+        return;
       }
-
       if (cancelled) return;
       setPipelines(list);
       if (list.length > 0) {
@@ -170,7 +115,7 @@ export default function PipelinesPage() {
     return () => {
       cancelled = true;
     };
-  }, [loadPipelines, seedDefaultPipeline, accountId]);
+  }, [loadPipelines, seedDefaultPipeline, accountId, canEditSettings]);
 
   // Load stages + deals whenever selected pipeline changes.
   // Clearing on no-selection is a legitimate sync with URL/prop
@@ -180,32 +125,40 @@ export default function PipelinesPage() {
     if (!selectedPipelineId) {
       // eslint-disable-next-line react-hooks/set-state-in-effect
       setStages([]);
-      // eslint-disable-next-line react-hooks/set-state-in-effect
       setDeals([]);
       return;
     }
     let cancelled = false;
     (async () => {
-      const [s, d] = await Promise.all([
-        loadStages(selectedPipelineId),
-        loadDeals(selectedPipelineId),
-      ]);
-      if (cancelled) return;
-      setStages(s);
-      setDeals(d);
+      try {
+        const [s, d] = await Promise.all([
+          loadStages(selectedPipelineId),
+          loadDeals(selectedPipelineId),
+        ]);
+        if (cancelled) return;
+        setStages(s);
+        setDeals(d);
+      } catch (error) {
+        console.error("Failed to load pipeline data:", error);
+        if (!cancelled) {
+          setStages([]);
+          setDeals([]);
+        }
+      }
     })();
     return () => {
       cancelled = true;
     };
   }, [selectedPipelineId, loadStages, loadDeals]);
 
-  const refreshPipelines = useCallback(async () => {
+  const refreshPipelines = useCallback(async (preferredId?: string) => {
     const list = await loadPipelines();
     setPipelines(list);
-    if (list.length === 0) setSelectedPipelineId("");
-    else if (!list.some((p) => p.id === selectedPipelineId))
-      setSelectedPipelineId(list[0].id);
-  }, [loadPipelines, selectedPipelineId]);
+    setSelectedPipelineId((current) => {
+      const selected = preferredId ?? current;
+      return list.some((p) => p.id === selected) ? selected : (list[0]?.id ?? "");
+    });
+  }, [loadPipelines]);
 
   const refreshStages = useCallback(async () => {
     if (!selectedPipelineId) return;
@@ -223,16 +176,14 @@ export default function PipelinesPage() {
       setDeals((prev) =>
         prev.map((d) => (d.id === dealId ? { ...d, stage_id: newStageId } : d)),
       );
-      const { error } = await supabase
-        .from("deals")
-        .update({ stage_id: newStageId })
-        .eq("id", dealId);
-      if (error) {
+      try {
+        await pipelineAction("updateDeal", { id: dealId, fields: { stage_id: newStageId } });
+      } catch {
         toast.error(t("toastFailedMoveDeal"));
-        refreshDeals();
+        await refreshDeals();
       }
     },
-    [supabase, refreshDeals, t],
+    [refreshDeals, t],
   );
 
   const handleAddDeal = useCallback(
@@ -255,45 +206,19 @@ export default function PipelinesPage() {
     if (!name) return;
     setCreating(true);
 
-    const {
-      data: { session },
-    } = await supabase.auth.getSession();
-    const user = session?.user;
-    if (!user) {
-      setCreating(false);
-      return;
-    }
-    // pipelines.account_id is NOT NULL post-017 with no DB default.
-    if (!accountId) {
-      toast.error(t("toastNotLinkedToAccount"));
-      setCreating(false);
-      return;
-    }
-
-    const { data: pipeline, error } = await supabase
-      .from("pipelines")
-      .insert({ user_id: user.id, account_id: accountId, name })
-      .select()
-      .single();
-
-    if (error || !pipeline) {
+    let pipeline: Pipeline;
+    try {
+      pipeline = (await createPipeline(name, defaultStages())).pipeline;
+    } catch {
       toast.error(t("toastFailedCreatePipeline"));
       setCreating(false);
       return;
     }
 
-    const stagesPayload = SPEC_DEFAULT_STAGES.map((s) => ({
-      pipeline_id: pipeline.id,
-      name: t(`defaultStages.${s.nameKey}`),
-      color: s.color,
-      position: s.position,
-    }));
-    await supabase.from("pipeline_stages").insert(stagesPayload);
-
     setNewPipelineName("");
     setNewPipelineOpen(false);
     setSelectedPipelineId(pipeline.id);
-    await refreshPipelines();
+    await refreshPipelines(pipeline.id);
     setCreating(false);
     toast.success(t("toastPipelineCreated"));
   }

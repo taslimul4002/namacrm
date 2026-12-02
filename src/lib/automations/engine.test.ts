@@ -3,6 +3,8 @@ import { describe, it, expect, beforeEach, vi } from "vitest";
 // Shared mock state for the service-role client. Lives in a hoisted block
 // so the vi.mock factory below can close over it.
 const h = vi.hoisted(() => ({
+  workerQuery: vi.fn(),
+  workerTransaction: vi.fn(),
   state: {
     owned: null as { id: string } | null,
     ownedCustomField: null as { id: string } | null,
@@ -20,6 +22,10 @@ const h = vi.hoisted(() => ({
     pendingUpdateError: null as { message: string } | null,
     pendingInsertError: null as { message: string } | null,
   },
+}));
+
+vi.mock("@/lib/postgres/worker-tenant-transaction", () => ({
+  withWorkerTenantTransaction: h.workerTransaction,
 }));
 
 vi.mock("./admin-client", () => {
@@ -199,6 +205,11 @@ beforeEach(() => {
   h.state.pendingUpdateError = null;
   h.state.pendingInsertError = null;
   vi.clearAllMocks();
+  h.workerQuery.mockReset().mockResolvedValue({ rows: [] });
+  h.workerTransaction.mockReset().mockImplementation(
+    async (_account: string, operation: (client: unknown) => Promise<unknown>) =>
+      operation({ query: h.workerQuery }),
+  );
 });
 
 describe("runAutomationsForTrigger — tenant isolation", () => {
@@ -330,6 +341,24 @@ describe("automation_logs — status is seeded pessimistically (issue #409)", ()
     // verdict, so a completed run reports success as it always did.
     const withStatus = h.state.logUpdates.filter((u) => "status" in u);
     expect(withStatus.at(-1)).toMatchObject({ status: "success" });
+  });
+});
+
+describe("create_deal", () => {
+  it("uses the account-scoped worker transaction instead of Supabase deals", async () => {
+    h.state.owned = { id: "c1" };
+    h.state.automations = [automationWithUpdateStep()];
+    h.state.steps = [{
+      ...updateStep(),
+      step_type: "create_deal",
+      step_config: { pipeline_id: "p1", stage_id: "s1", title: "New deal", value: 42 },
+    }];
+    await runAutomationsForTrigger({
+      accountId: ACCOUNT, triggerType: "new_message_received", contactId: "c1", context: {},
+    });
+    expect(h.workerTransaction).toHaveBeenCalledWith(ACCOUNT, expect.any(Function));
+    expect(h.workerQuery.mock.calls[0][1]).toEqual([ACCOUNT, "u1", "p1", "s1", "c1", "New deal", 42, "USD"]);
+    expect(h.state.fromCalls).not.toContain("deals");
   });
 });
 

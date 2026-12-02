@@ -9,6 +9,8 @@ import { useAuth } from '@/hooks/use-auth'
 import { useRealtime } from '@/hooks/use-realtime'
 import { Button } from '@/components/ui/button'
 import { loadActivity } from '@/lib/dashboard/queries'
+import { fetchDeals, fetchPipelines } from '@/lib/pipelines/api'
+import { withPipelineOverview } from '@/lib/dashboard/pipeline-overview'
 import type { ActivityItem } from '@/lib/dashboard/types'
 import {
   browserTimeZone,
@@ -59,10 +61,10 @@ function DashboardPageInner() {
 
   const refresh = useCallback((days: OverviewRange) => {
     const request = ++requestRef.current
-    loadOverview(createClient(), days, browserTimeZone())
-      .then((data) => {
+    Promise.all([loadOverview(createClient(), days, browserTimeZone()), fetchPipelines(), fetchDeals()])
+      .then(([base, resources, deals]) => {
         if (request !== requestRef.current) return
-        setOverview(data)
+        setOverview(withPipelineOverview(base, resources.pipelines, resources.stages, deals))
         setFailed(false)
         setNow(Date.now())
       })

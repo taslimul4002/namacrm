@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
-import { createClient } from '@/lib/supabase/client';
+import { crmRequest } from '@/lib/contacts/api';
 import { useAuth } from '@/hooks/use-auth';
 import { toast } from 'sonner';
 import type { CustomField } from '@/types';
@@ -56,7 +56,6 @@ export function CustomFieldsManager({
  */
 export function CustomFieldsPanel() {
   const t = useTranslations('Contacts.customFields');
-  const supabase = createClient();
   const { user, accountId } = useAuth();
 
   const [fields, setFields] = useState<CustomField[]>([]);
@@ -68,20 +67,16 @@ export function CustomFieldsPanel() {
   const fetchFields = useCallback(async () => {
     if (!accountId) return;
     setLoading(true);
-    const { data } = await supabase
-      .from('custom_fields')
-      .select('*')
-      .order('field_name');
-    setFields((data as CustomField[] | null) ?? []);
-    setLoading(false);
-  }, [supabase, accountId]);
+    try {
+      const { fields } = await crmRequest<{ fields: CustomField[] }>('/custom-fields');
+      setFields(fields);
+    } catch {
+      toast.error(t('toastCreateFailed'));
+    } finally { setLoading(false); }
+  }, [accountId, t]);
 
-  // Load the field list on mount once the account is known. The setters
-  // inside fetchFields run after the Supabase await — not synchronously in
-  // the effect body — so the cascade the lint rule warns about doesn't apply.
   useEffect(() => {
     if (accountId) {
-      // eslint-disable-next-line react-hooks/set-state-in-effect
       fetchFields();
     }
   }, [accountId, fetchFields]);
@@ -107,18 +102,14 @@ export function CustomFieldsPanel() {
     }
 
     setCreating(true);
-    const { error } = await supabase.from('custom_fields').insert({
-      field_name: name,
-      field_type: 'text',
-      user_id: user.id,
-      account_id: accountId,
-    });
-    setCreating(false);
-
-    if (error) {
+    try {
+      await crmRequest('/custom-fields', 'POST', { name });
+    } catch {
       toast.error(t('toastCreateFailed'));
+      setCreating(false);
       return;
     }
+    setCreating(false);
     toast.success(t('toastCreated', { name }));
     setNewName('');
     await fetchFields();
@@ -137,15 +128,14 @@ export function CustomFieldsPanel() {
       return false;
     }
     setBusyId(field.id);
-    const { error } = await supabase
-      .from('custom_fields')
-      .update({ field_name: name })
-      .eq('id', field.id);
-    setBusyId(null);
-    if (error) {
+    try {
+      await crmRequest(`/custom-fields/${field.id}`, 'PATCH', { name });
+    } catch {
+      setBusyId(null);
       toast.error(t('toastRenameFailed'));
       return false;
     }
+    setBusyId(null);
     await fetchFields();
     return true;
   }
@@ -159,15 +149,14 @@ export function CustomFieldsPanel() {
       return;
     }
     setBusyId(field.id);
-    const { error } = await supabase
-      .from('custom_fields')
-      .delete()
-      .eq('id', field.id);
-    setBusyId(null);
-    if (error) {
+    try {
+      await crmRequest(`/custom-fields/${field.id}`, 'DELETE');
+    } catch {
+      setBusyId(null);
       toast.error(t('toastDeleteFailed'));
       return;
     }
+    setBusyId(null);
     toast.success(t('toastDeleted', { name: field.field_name }));
     await fetchFields();
   }

@@ -7,6 +7,7 @@ import { cn } from "@/lib/utils";
 import { useAuth } from "@/hooks/use-auth";
 import { useTotalUnread } from "@/hooks/use-total-unread";
 import { useUnreadNotifications } from "@/hooks/use-unread-notifications";
+import { mediaObjectUrl } from "@/lib/storage/media-reference";
 import {
   Bell,
   Bot,
@@ -335,7 +336,7 @@ export function Sidebar({ open = false, onClose }: SidebarProps) {
               <Avatar className="size-8 shrink-0">
                 {profile?.avatar_url ? (
                   <AvatarImage
-                    src={profile.avatar_url}
+                    src={mediaObjectUrl(profile.avatar_url)}
                     alt={profile.full_name ?? t("defaultAvatar")}
                   />
                 ) : null}
