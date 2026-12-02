@@ -7,6 +7,29 @@ const configInserts: Record<string, unknown>[] = []
 const configUpdates: Record<string, unknown>[] = []
 let configDeletes = 0
 
+const auth = vi.hoisted(() => {
+  class UnauthorizedError extends Error {}
+  class ForbiddenError extends Error {}
+  return {
+    UnauthorizedError,
+    ForbiddenError,
+    requirePostgresRole: vi.fn(),
+    toErrorResponse: vi.fn((error: Error) =>
+      Response.json(
+        { error: error.message },
+        { status: error instanceof UnauthorizedError ? 401 : 403 },
+      ),
+    ),
+  }
+})
+
+const store = vi.hoisted(() => ({
+  get: vi.fn(),
+  claimed: vi.fn(),
+  save: vi.fn(),
+  delete: vi.fn(),
+}))
+
 const STORED_CONFIG = {
   id: 'cfg-1',
   phone_number_id: '111222333',
@@ -21,114 +44,12 @@ let storedConfig: Omit<typeof STORED_CONFIG, 'registered_at'> & {
   registered_at: string | null
 } | null = null
 
-function makeSupabaseMock() {
-  function builder(table: string) {
-    const result = () => {
-      switch (table) {
-        case 'profiles':
-          return {
-            data: { account_id: 'acct-1', account_role: callerRole },
-            error: null,
-          }
-        case 'accounts':
-          return { data: { id: 'acct-1', name: 'Acme' }, error: null }
-        case 'whatsapp_config':
-          return { data: storedConfig, error: null }
-        default:
-          return { data: null, error: null }
-      }
-    }
-
-    const b: Record<string, unknown> = {}
-    const chain = () => b
-    for (const m of ['select', 'eq', 'neq']) b[m] = vi.fn(chain)
-    b.insert = vi.fn((row: Record<string, unknown>) => {
-      if (table === 'whatsapp_config') configInserts.push(row)
-      return b
-    })
-    b.update = vi.fn((patch: Record<string, unknown>) => {
-      if (table === 'whatsapp_config') configUpdates.push(patch)
-      return b
-    })
-    b.delete = vi.fn(() => {
-      if (table === 'whatsapp_config') configDeletes += 1
-      return b
-    })
-    b.single = vi.fn(async () => result())
-    b.maybeSingle = vi.fn(async () => result())
-    b.then = (resolve: (v: unknown) => unknown) => resolve({ data: null, error: null })
-    return b
-  }
-
-  return {
-    auth: {
-      getUser: vi.fn(async () =>
-        signedIn
-          ? { data: { user: { id: 'user-1' } }, error: null }
-          : { data: { user: null }, error: { message: 'no session' } },
-      ),
-    },
-    from: vi.fn((table: string) => builder(table)),
-  }
-}
-
-let supabaseMock = makeSupabaseMock()
-
-vi.mock('@/lib/supabase/server', () => ({
-  createClient: vi.fn(async () => supabaseMock),
-}))
-
-const serviceRole = vi.hoisted(() => ({ lookups: 0 }))
-
-vi.mock('@supabase/supabase-js', () => ({
-  createClient: vi.fn((_url: string, _key: string, options?: unknown) =>
-    options
-      ? supabaseMock
-      : {
-          from: vi.fn(() => {
-            serviceRole.lookups += 1
-            const b: Record<string, unknown> = {}
-            for (const m of ['select', 'eq', 'neq']) b[m] = vi.fn(() => b)
-            b.maybeSingle = vi.fn(async () => ({ data: null, error: null }))
-            return b
-          }),
-        },
-  ),
-}))
-
-vi.mock('@/lib/auth/server', () => ({
-  getAuth: () => ({
-    api: {
-      getSession: async () =>
-        signedIn
-          ? {
-              user: {
-                id: 'user-1',
-                email: 'user@example.test',
-                name: 'User',
-                image: null,
-                createdAt: new Date('2026-01-01T00:00:00.000Z'),
-              },
-            }
-          : null,
-    },
-  }),
-}))
-vi.mock('@/lib/postgres/auth-pool', () => ({
-  getAuthPool: () => ({
-    query: async () => ({
-      rows: [
-        {
-          account_id: 'acct-1',
-          account_name: 'Acme',
-          account_role: callerRole,
-        },
-      ],
-    }),
-  }),
-}))
-vi.mock('next/headers', () => ({
-  headers: async () => new Headers(),
+vi.mock('@/lib/auth/account', () => auth)
+vi.mock('@/lib/whatsapp/postgres-config', () => ({
+  getWhatsAppConfig: store.get,
+  isWhatsAppPhoneNumberClaimedElsewhere: store.claimed,
+  saveWhatsAppConfig: store.save,
+  deleteWhatsAppConfig: store.delete,
 }))
 
 vi.mock('@/lib/whatsapp/encryption', () => ({
@@ -176,20 +97,49 @@ function metaCallCount() {
 
 beforeEach(() => {
   __resetRateLimitForTests()
-  vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', 'https://db.example.test')
-  vi.stubEnv('NEXT_PUBLIC_SUPABASE_ANON_KEY', 'anon-test-key')
   callerRole = 'admin'
   signedIn = true
   storedConfig = null
   configInserts.length = 0
   configUpdates.length = 0
   configDeletes = 0
-  serviceRole.lookups = 0
-  supabaseMock = makeSupabaseMock()
+  auth.requirePostgresRole.mockImplementation(async (minimumRole: string) => {
+    if (!signedIn) throw new auth.UnauthorizedError('unauthorized')
+    const ranks: Record<string, number> = {
+      viewer: 1,
+      agent: 2,
+      admin: 3,
+      owner: 4,
+    }
+    if (ranks[callerRole] < ranks[minimumRole]) {
+      throw new auth.ForbiddenError('forbidden')
+    }
+    return {
+      userId: 'user-1',
+      accountId: 'acct-1',
+      role: callerRole,
+    }
+  })
+  store.get.mockImplementation(async () => storedConfig)
+  store.claimed.mockResolvedValue(false)
+  store.save.mockImplementation(async (_context, config: Record<string, unknown>) => {
+    if (storedConfig) {
+      configUpdates.push(config)
+    } else {
+      configInserts.push({ account_id: 'acct-1', user_id: 'user-1', ...config })
+    }
+    storedConfig = {
+      ...STORED_CONFIG,
+      ...config,
+      registered_at: config.registered_at as string | null,
+    }
+  })
+  store.delete.mockImplementation(async () => {
+    configDeletes += 1
+  })
 })
 
 afterEach(() => {
-  vi.unstubAllEnvs()
   for (const fn of Object.values(meta)) fn.mockClear()
 })
 
@@ -201,7 +151,7 @@ describe('POST /api/whatsapp/config', () => {
 
     expect(res.status).toBe(403)
     expect(metaCallCount()).toBe(0)
-    expect(serviceRole.lookups).toBe(0)
+    expect(store.save).not.toHaveBeenCalled()
     expect(configInserts).toHaveLength(0)
     expect(configUpdates).toHaveLength(0)
   })
@@ -213,7 +163,7 @@ describe('POST /api/whatsapp/config', () => {
 
     expect(res.status).toBe(401)
     expect(metaCallCount()).toBe(0)
-    expect(serviceRole.lookups).toBe(0)
+    expect(store.save).not.toHaveBeenCalled()
   })
 
   it.each(['admin', 'owner'])('lets the %s role verify, register, subscribe and save', async (role) => {
@@ -294,6 +244,36 @@ describe('DELETE /api/whatsapp/config', () => {
     expect(res.status).toBe(200)
     expect(await res.json()).toEqual({ success: true })
     expect(configDeletes).toBe(1)
+  })
+
+  it('does not delete the configuration when PostgreSQL reports a failure', async () => {
+    store.delete.mockRejectedValueOnce(new Error('database unavailable'))
+
+    const res = await DELETE()
+
+    expect(res.status).toBe(500)
+    expect(configDeletes).toBe(0)
+  })
+})
+
+describe('POST /api/whatsapp/config phone ownership', () => {
+  it('rejects a phone number claimed by another account before contacting Meta', async () => {
+    store.claimed.mockResolvedValueOnce(true)
+
+    const res = await saveConfig()
+
+    expect(res.status).toBe(409)
+    expect(metaCallCount()).toBe(0)
+    expect(store.save).not.toHaveBeenCalled()
+  })
+
+  it('maps a concurrent unique-number claim to a conflict response', async () => {
+    store.save.mockRejectedValueOnce({ code: '23505' })
+
+    const res = await saveConfig()
+
+    expect(res.status).toBe(409)
+    expect(await res.json()).toMatchObject({ error: expect.any(String) })
   })
 })
 

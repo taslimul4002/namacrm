@@ -124,11 +124,12 @@ legacy data paths. PostgreSQL tag additions do not
 dispatch the legacy Supabase-backed tag automation engine; that integration
 requires the automation migration. Keep the Supabase configuration until all
 dependent features are migrated; PostgreSQL identity is never forwarded to
-Supabase as an authenticated identity. Account preferences use migration 0006,
-but WhatsApp configuration and message-template settings, including Meta
-connection checks, still use Supabase. The PostgreSQL CRM migrations create
-new tables and APIs; they do not import existing contacts, conversations,
-messages, deals, or notification history.
+Supabase as an authenticated identity. Account preferences use migration 0006.
+WhatsApp configuration moves to PostgreSQL in migration 0009 below; existing
+settings are not copied. Message-template settings and Meta webhook processing
+remain on the legacy path. The PostgreSQL CRM migrations create new tables and
+APIs; they do not import existing contacts, conversations, messages, deals, or
+notification history.
 
 Migration `0007_postgresql_inbox.sql` and the inbox UI are **not a complete
 cutover**: the UI polls PostgreSQL for conversations, messages and reactions;
@@ -139,9 +140,11 @@ appear in the PostgreSQL inbox. Webhook delivery statuses currently update
 both stores; PostgreSQL parks statuses that arrive before a sent row exists.
 Do not deploy this partial slice as a working inbox until data import and
 inbound writers are migrated together.
-WhatsApp configuration and templates are still read from Supabase using the
-same account UUID, and flow/automation/AI processing still depends on legacy
-contact and conversation rows. In particular, account IDs must be migrated
+WhatsApp configuration is now stored in PostgreSQL by the settings endpoint
+and read by the PostgreSQL inbox send path. Migration 0009 does not copy
+existing WhatsApp settings; re-enter credentials in Settings after applying
+the migration. Message templates and inbound webhook, flow, automation, and AI
+processing still use Supabase. In particular, account IDs must be migrated
 consistently and the legacy automation dependencies need a coordinated
 cutover. Worker credentials are required for status reconciliation. A
 PostgreSQL status failure is logged but does not stop existing broadcast and
@@ -171,6 +174,20 @@ notifications. The notification page and unread badge use authenticated APIs
 and poll every 30 seconds. Inbound webhook messages and customer reactions
 still write to Supabase; webhook delivery statuses update both stores. Existing
 conversations, messages, and notification history are not imported.
+
+Apply the WhatsApp configuration migration after notifications:
+
+```powershell
+psql "$env:DATABASE_URL" -v ON_ERROR_STOP=1 -f db\migrations\0009_postgresql_whatsapp_config.sql
+```
+
+The WhatsApp config table is account-scoped, readable by account members, and
+mutable only by admins. Background workers can read configuration only inside
+their established tenant context. The cross-account phone-number check is a
+restricted admin-only function, and a unique constraint remains the race-safe
+backstop. The config route encrypts tokens before storing and never returns
+them in its response. The existing message templates and Meta webhook are not
+migrated by this step.
 
 ## Tenant context
 
@@ -263,4 +280,12 @@ reads and updates, and account scoping after migrations 0001–0008:
 
 ```powershell
 psql "$env:DATABASE_URL" -v ON_ERROR_STOP=1 -f db\tests\notifications-isolation.sql
+```
+
+The WhatsApp config isolation test covers cross-account reads, role-gated
+updates, admin-only number ownership checks, duplicate phone-number prevention,
+and worker tenant scoping after migration 0009:
+
+```powershell
+psql "$env:DATABASE_URL" -v ON_ERROR_STOP=1 -f db\tests\whatsapp-config-isolation.sql
 ```

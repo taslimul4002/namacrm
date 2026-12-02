@@ -42,6 +42,7 @@ import {
 } from '@/lib/whatsapp/phone-utils';
 import { resolveContactSendTarget } from '@/lib/whatsapp/wa-identity';
 import { applyPendingMessageStatuses } from '@/lib/whatsapp/message-status-sync';
+import { getWhatsAppConfig } from '@/lib/whatsapp/postgres-config';
 import type { MessageTemplate } from '@/types';
 import {
   resolveTemplateRow,
@@ -281,13 +282,17 @@ export async function sendMessageToConversation(
   const sanitizedPhone = hasValidPhone ? sendTarget : '';
 
   // WhatsApp config, account-scoped.
-  const { data: config, error: configError } = await db
-    .from('whatsapp_config')
-    .select('*')
-    .eq('account_id', accountId)
-    .single();
+  const config = postgresIdentity
+    ? await getWhatsAppConfig(postgresIdentity)
+    : (
+        await db
+          .from('whatsapp_config')
+          .select('*')
+          .eq('account_id', accountId)
+          .single()
+      ).data;
 
-  if (configError || !config) {
+  if (!config) {
     throw new SendMessageError(
       'whatsapp_not_configured',
       'WhatsApp not configured. Please set up your WhatsApp integration first.',
@@ -298,7 +303,7 @@ export async function sendMessageToConversation(
   const accessToken = decrypt(config.access_token);
 
   // Self-heal legacy CBC ciphertexts. Fire-and-forget; idempotent.
-  if (isLegacyFormat(config.access_token)) {
+  if (isLegacyFormat(config.access_token) && !postgresIdentity) {
     void db
       .from('whatsapp_config')
       .update({ access_token: encrypt(accessToken) })

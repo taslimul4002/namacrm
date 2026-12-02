@@ -1,10 +1,8 @@
 import { NextResponse } from 'next/server'
-import { createClient } from '@/lib/supabase/server'
-import { createClient as createAdminClient } from '@supabase/supabase-js'
 import {
   ForbiddenError,
   UnauthorizedError,
-  requireRole,
+  requirePostgresRole,
   toErrorResponse,
 } from '@/lib/auth/account'
 import {
@@ -30,47 +28,16 @@ import { encrypt, decrypt } from '@/lib/whatsapp/encryption'
 import { resolveVerifyTokenForSave } from '@/lib/whatsapp/verify-token'
 import { checkRateLimit, rateLimitResponse, RATE_LIMITS } from '@/lib/rate-limit'
 import { getT } from '@/lib/i18n/translate'
+import {
+  deleteWhatsAppConfig,
+  getWhatsAppConfig,
+  isWhatsAppPhoneNumberClaimedElsewhere,
+  saveWhatsAppConfig,
+  type WhatsAppConfigUpdate,
+} from '@/lib/whatsapp/postgres-config'
+import { isUniqueViolation } from '@/lib/contacts/dedupe'
 
 const t = getT('Api')
-
-/**
- * Resolve the caller's account_id from their profile. Inlined here
- * (rather than going through `@/lib/auth/account.getCurrentAccount`)
- * because the GET handler wants to return shaped 200s for every
- * non-auth failure mode, not throw — keeping the helper minimal lets
- * the existing response branches stay as-is.
- *
- * Returns null if the user has no profile or no account; callers
- * should treat that the same as "not connected".
- */
-async function resolveAccountId(
-  supabase: Awaited<ReturnType<typeof createClient>>,
-  userId: string,
-): Promise<string | null> {
-  const { data, error } = await supabase
-    .from('profiles')
-    .select('account_id')
-    .eq('user_id', userId)
-    .maybeSingle()
-  if (error || !data?.account_id) return null
-  return data.account_id as string
-}
-
-// Lazy-initialised service-role client. We need it to detect a
-// phone_number_id already claimed by a *different* user — under RLS,
-// the user's own session can't see other users' rows, so the conflict
-// would be invisible without the service role.
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-let _adminClient: any = null
-function supabaseAdmin() {
-  if (!_adminClient) {
-    _adminClient = createAdminClient(
-      process.env.NEXT_PUBLIC_SUPABASE_URL!,
-      process.env.SUPABASE_SERVICE_ROLE_KEY!
-    )
-  }
-  return _adminClient
-}
 
 /**
  * Shape every failed Meta call into `{ error, meta }` — the actionable
@@ -108,36 +75,11 @@ function metaFailure(err: unknown, step: MetaConnectStep, ctx: MetaErrorContext)
  */
 export async function GET() {
   try {
-    const supabase = await createClient()
-
-    const {
-      data: { user },
-      error: authError,
-    } = await supabase.auth.getUser()
-
-    if (authError || !user) {
-      return NextResponse.json({ error: t('common.unauthorized') }, { status: 401 })
-    }
-
-    const accountId = await resolveAccountId(supabase, user.id)
-    if (!accountId) {
-      return NextResponse.json(
-        {
-          connected: false,
-          reason: 'no_account',
-          message: t('common.profileNotLinked'),
-        },
-        { status: 200 },
-      )
-    }
-
-    const { data: config, error: configError } = await supabase
-      .from('whatsapp_config')
-      .select('phone_number_id, waba_id, access_token, status')
-      .eq('account_id', accountId)
-      .maybeSingle()
-
-    if (configError) {
+    const account = await requirePostgresRole('viewer')
+    let config: Awaited<ReturnType<typeof getWhatsAppConfig>>
+    try {
+      config = await getWhatsAppConfig(account)
+    } catch (configError) {
       console.error('Error fetching whatsapp_config:', configError)
       return NextResponse.json(
         { connected: false, reason: 'db_error', message: t('whatsappConfig.fetchFailed') },
@@ -236,6 +178,9 @@ export async function GET() {
       waba_subscription: wabaSubscription,
     })
   } catch (error) {
+    if (error instanceof UnauthorizedError || error instanceof ForbiddenError) {
+      return toErrorResponse(error)
+    }
     console.error('Error in WhatsApp config GET:', error)
     return NextResponse.json(
       { connected: false, reason: 'unknown', message: t('common.internalServerError') },
@@ -257,7 +202,8 @@ export async function GET() {
  */
 export async function POST(request: Request) {
   try {
-    const { supabase, accountId, userId } = await requireRole('admin')
+    const account = await requirePostgresRole('admin')
+    const { userId } = account
 
     const limit = checkRateLimit(`whatsapp-admin:${userId}`, RATE_LIMITS.whatsappAdmin)
     if (!limit.success) return rateLimitResponse(limit)
@@ -314,22 +260,7 @@ export async function POST(request: Request) {
     // inbound message. See issue #136. Post-multi-user we key on
     // account_id (not user_id) since teammates inside the same account
     // all share one config; the conflict is between accounts.
-    const { data: claimed, error: claimedError } = await supabaseAdmin()
-      .from('whatsapp_config')
-      .select('account_id')
-      .eq('phone_number_id', phone_number_id)
-      .neq('account_id', accountId)
-      .maybeSingle()
-
-    if (claimedError) {
-      console.error('Error checking phone_number_id ownership:', claimedError)
-      return NextResponse.json(
-        { error: t('whatsappConfig.validateFailed') },
-        { status: 500 }
-      )
-    }
-
-    if (claimed) {
+    if (await isWhatsAppPhoneNumberClaimedElsewhere(account, phone_number_id)) {
       return NextResponse.json(
         {
           error:
@@ -389,11 +320,7 @@ export async function POST(request: Request) {
     // around), and we need the stored verify_token — the settings form
     // never shows it, so a save that leaves the field blank must keep it
     // rather than null it out.
-    const { data: existing } = await supabase
-      .from('whatsapp_config')
-      .select('id, registered_at, phone_number_id, verify_token')
-      .eq('account_id', accountId)
-      .maybeSingle()
+    const existing = await getWhatsAppConfig(account)
 
     // Encrypt sensitive tokens before storing
     let encryptedAccessToken: string
@@ -496,7 +423,7 @@ export async function POST(request: Request) {
     // Persist everything in one shot. If /register failed we still
     // store the credentials and the error so the UI can guide the
     // user through a retry.
-    const baseRow = {
+    const baseRow: WhatsAppConfigUpdate = {
       phone_number_id,
       waba_id: waba_id || null,
       access_token: encryptedAccessToken,
@@ -506,42 +433,22 @@ export async function POST(request: Request) {
       registered_at: registrationError ? null : registeredAt,
       subscribed_apps_at: subscribedAppsAt ?? null,
       last_registration_error: registrationError,
-      updated_at: new Date().toISOString(),
     }
 
-    if (existing) {
-      const { error: updateError } = await supabase
-        .from('whatsapp_config')
-        .update(baseRow)
-        .eq('account_id', accountId)
-
-      if (updateError) {
-        console.error('Error updating whatsapp_config:', updateError)
+    try {
+      await saveWhatsAppConfig(account, baseRow)
+    } catch (saveError) {
+      if (isUniqueViolation(saveError)) {
         return NextResponse.json(
-          { error: t('whatsappConfig.updateFailed') },
-          { status: 500 }
+          { error: t('whatsappConfig.numberLinkedElsewhere') },
+          { status: 409 }
         )
       }
-    } else {
-      // Insert with both columns: `account_id` is the tenancy key
-      // (NOT NULL post-017, UNIQUE so duplicates trip the constraint
-      // up-front), `user_id` is the audit column identifying which
-      // member of the account saved the config.
-      const { error: insertError } = await supabase
-        .from('whatsapp_config')
-        .insert({
-          account_id: accountId,
-          user_id: userId,
-          ...baseRow,
-        })
-
-      if (insertError) {
-        console.error('Error inserting whatsapp_config:', insertError)
-        return NextResponse.json(
-          { error: t('whatsappConfig.saveFailed') },
-          { status: 500 }
-        )
-      }
+      console.error('Error saving whatsapp_config:', saveError)
+      return NextResponse.json(
+        { error: existing ? t('whatsappConfig.updateFailed') : t('whatsappConfig.saveFailed') },
+        { status: 500 }
+      )
     }
 
     if (registrationError) {
@@ -588,20 +495,8 @@ export async function POST(request: Request) {
  */
 export async function DELETE() {
   try {
-    const { supabase, accountId } = await requireRole('admin')
-
-    const { error: deleteError } = await supabase
-      .from('whatsapp_config')
-      .delete()
-      .eq('account_id', accountId)
-
-    if (deleteError) {
-      console.error('Error deleting whatsapp_config:', deleteError)
-      return NextResponse.json(
-        { error: t('whatsappConfig.deleteFailed') },
-        { status: 500 }
-      )
-    }
+    const account = await requirePostgresRole('admin')
+    await deleteWhatsAppConfig(account)
 
     return NextResponse.json({ success: true })
   } catch (error) {

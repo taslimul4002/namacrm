@@ -7,6 +7,7 @@ const mocks = vi.hoisted(() => ({
   updatePhone: vi.fn(),
   sendText: vi.fn(),
   from: vi.fn(),
+  getConfig: vi.fn(),
 }));
 vi.mock('@/lib/inbox/send-repository', () => ({
   getSendConversation: mocks.conversation,
@@ -36,6 +37,9 @@ vi.mock('@/lib/flows/admin-client', () => ({
     },
   }),
 }));
+vi.mock('@/lib/whatsapp/postgres-config', () => ({
+  getWhatsAppConfig: mocks.getConfig,
+}));
 vi.mock('@/lib/storage/media-store', () => ({ createMetaMediaUrl: vi.fn() }));
 import { sendMessageToConversation } from './send-message';
 
@@ -52,14 +56,12 @@ beforeEach(() => {
   mocks.persist.mockReset().mockResolvedValue({ id: 'message' });
   mocks.updatePhone.mockReset();
   mocks.sendText.mockReset().mockResolvedValue({ messageId: 'wamid-new' });
-  mocks.from.mockReset().mockImplementation((table: string) => {
-    if (table !== 'whatsapp_config') throw new Error(`unexpected legacy inbox access: ${table}`);
-    return {
-      select: () => ({
-        eq: () => ({ single: async () => ({ data: { phone_number_id: 'phone', access_token: 'encrypted' }, error: null }) }),
-      }),
-    };
+  mocks.getConfig.mockReset().mockResolvedValue({
+    id: 'config',
+    phone_number_id: 'phone',
+    access_token: 'encrypted',
   });
+  mocks.from.mockReset();
 });
 
 describe('PostgreSQL send core', () => {
@@ -70,12 +72,13 @@ describe('PostgreSQL send core', () => {
     }, ctx);
     expect(result).toEqual({ messageId: 'message', whatsappMessageId: 'wamid-new' });
     expect(mocks.reply).toHaveBeenCalledWith(ctx, conversationId, replyId);
+    expect(mocks.getConfig).toHaveBeenCalledWith(ctx);
     expect(mocks.sendText).toHaveBeenCalledWith(expect.objectContaining({ text: 'Hello', contextMessageId: 'wamid-parent' }));
     expect(mocks.persist).toHaveBeenCalledWith(ctx, expect.objectContaining({
       conversationId, senderId: ctx.userId, contentText: 'Hello',
       whatsappMessageId: 'wamid-new', replyToMessageId: replyId,
     }));
-    expect(mocks.from).toHaveBeenCalledTimes(1);
+    expect(mocks.from).not.toHaveBeenCalled();
   });
 
   it('rejects a reply not in the conversation before calling Meta', async () => {
