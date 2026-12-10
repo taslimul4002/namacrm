@@ -16,7 +16,7 @@
 
 import { NextResponse } from "next/server";
 
-import { requireRole, toErrorResponse } from "@/lib/auth/account";
+import { requirePostgresRole, toErrorResponse } from "@/lib/auth/account";
 import { hasTrustedRequestOrigin } from "@/lib/auth/origin";
 import { isAccountRole } from "@/lib/auth/roles";
 import { getAuthPool } from "@/lib/postgres/auth-pool";
@@ -62,7 +62,7 @@ export async function PATCH(
     if (!hasTrustedRequestOrigin(request)) {
       return NextResponse.json({ error: t("common.forbidden") }, { status: 403 });
     }
-    const ctx = await requireRole("admin");
+    const ctx = await requirePostgresRole("admin");
 
     const limit = checkRateLimit(
       `admin:memberRole:${ctx.userId}`,
@@ -119,7 +119,7 @@ export async function DELETE(
     if (!hasTrustedRequestOrigin(request)) {
       return NextResponse.json({ error: t("common.forbidden") }, { status: 403 });
     }
-    const ctx = await requireRole("admin");
+    const ctx = await requirePostgresRole("admin");
 
     const limit = checkRateLimit(
       `admin:memberRemove:${ctx.userId}`,

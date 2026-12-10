@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 
-import { requireRole, toErrorResponse } from "@/lib/auth/account";
+import { requirePostgresRole, toErrorResponse } from "@/lib/auth/account";
 import { getCanonicalAppUrl, sendInvitationEmail } from "@/lib/auth/mailer";
 import { hasTrustedRequestOrigin } from "@/lib/auth/origin";
 import {
@@ -23,7 +23,7 @@ const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 export async function GET() {
   try {
-    const ctx = await requireRole("admin");
+    const ctx = await requirePostgresRole("admin");
     const { rows } = await getAuthPool().query(
       "SELECT * FROM app.list_account_invitations($1::uuid)",
       [ctx.userId],
@@ -40,7 +40,7 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: t("common.forbidden") }, { status: 403 });
     }
 
-    const ctx = await requireRole("admin");
+    const ctx = await requirePostgresRole("admin");
     const limit = checkRateLimit(
       `admin:inviteCreate:${ctx.userId}`,
       RATE_LIMITS.adminAction,

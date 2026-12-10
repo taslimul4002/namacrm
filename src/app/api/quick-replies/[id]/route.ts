@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server'
-import { requireRole, toErrorResponse } from '@/lib/auth/account'
-import { supabaseAdmin } from '@/lib/automations/admin-client'
+import { requirePostgresRole, toErrorResponse } from '@/lib/auth/account'
+import { withTenantTransaction } from '@/lib/postgres/tenant-transaction'
 import { isUuid } from '@/lib/api/v1/pagination'
 import {
   resolveQuickReplyPatch,
@@ -14,11 +14,6 @@ function notFound() {
   return NextResponse.json({ error: t('common.notFound') }, { status: 404 })
 }
 
-// Update / delete a single quick reply. Quick replies are account-
-// shared, so every mutation is scoped by `account_id` (the service-role
-// client bypasses the agent-gated RLS, so both the role check and the
-// account scope are enforced here).
-
 export async function PATCH(
   request: Request,
   { params }: { params: Promise<{ id: string }> },
@@ -26,7 +21,7 @@ export async function PATCH(
   const { id } = await params
   let ctx
   try {
-    ctx = await requireRole('agent')
+    ctx = await requirePostgresRole('agent')
   } catch (err) {
     return toErrorResponse(err)
   }
@@ -37,29 +32,40 @@ export async function PATCH(
   }
   if (!isUuid(id)) return notFound()
 
-  const { data: stored, error: loadError } = await supabaseAdmin()
-    .from('quick_replies')
-    .select('kind, content_text, interactive_payload')
-    .eq('id', id)
-    .eq('account_id', ctx.accountId)
-    .maybeSingle()
-  if (loadError) return NextResponse.json({ error: loadError.message }, { status: 500 })
-  if (!stored) return notFound()
+  try {
+    return await withTenantTransaction(ctx, async (client) => {
+      const { rows } = await client.query<StoredQuickReply>(
+        `SELECT kind, content_text, interactive_payload FROM app.quick_replies
+         WHERE id = $1::uuid AND account_id = $2::uuid FOR UPDATE`,
+        [id, ctx.accountId],
+      )
+      const stored = rows[0]
+      if (!stored) return notFound()
 
-  const patch = resolveQuickReplyPatch(body, stored as StoredQuickReply)
-  if (!patch.ok) return NextResponse.json({ error: patch.error }, { status: 400 })
+      const patch = resolveQuickReplyPatch(body, stored)
+      if (!patch.ok) return NextResponse.json({ error: patch.error }, { status: 400 })
 
-  if (Object.keys(patch.update).length === 0) {
-    return NextResponse.json({ ok: true })
+      const fields = ['title', 'kind', 'content_text', 'interactive_payload'] as const
+      const changed = fields.filter((field) => Object.hasOwn(patch.update, field))
+      if (changed.length > 0) {
+        const values = changed.map((field) => {
+          const value = patch.update[field]
+          return field === 'interactive_payload' && value != null
+            ? JSON.stringify(value)
+            : value ?? null
+        })
+        const assignments = changed.map((field, index) => `${field} = $${index + 3}`)
+        await client.query(
+          `UPDATE app.quick_replies SET ${assignments.join(', ')}
+           WHERE id = $1::uuid AND account_id = $2::uuid`,
+          [id, ctx.accountId, ...values],
+        )
+      }
+      return NextResponse.json({ ok: true })
+    })
+  } catch (err) {
+    return toErrorResponse(err)
   }
-
-  const { error } = await supabaseAdmin()
-    .from('quick_replies')
-    .update(patch.update)
-    .eq('id', id)
-    .eq('account_id', ctx.accountId)
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 })
-  return NextResponse.json({ ok: true })
 }
 
 export async function DELETE(
@@ -69,20 +75,22 @@ export async function DELETE(
   const { id } = await params
   let ctx
   try {
-    ctx = await requireRole('agent')
+    ctx = await requirePostgresRole('agent')
   } catch (err) {
     return toErrorResponse(err)
   }
 
   if (!isUuid(id)) return notFound()
 
-  const { data: deleted, error } = await supabaseAdmin()
-    .from('quick_replies')
-    .delete()
-    .eq('id', id)
-    .eq('account_id', ctx.accountId)
-    .select('id')
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 })
-  if (!deleted || deleted.length === 0) return notFound()
-  return NextResponse.json({ ok: true })
+  try {
+    const { rows } = await withTenantTransaction(ctx, (client) =>
+      client.query(
+        'DELETE FROM app.quick_replies WHERE id = $1::uuid AND account_id = $2::uuid RETURNING id',
+        [id, ctx.accountId],
+      ),
+    )
+    return rows.length === 0 ? notFound() : NextResponse.json({ ok: true })
+  } catch (err) {
+    return toErrorResponse(err)
+  }
 }

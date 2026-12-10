@@ -65,7 +65,14 @@ SELECT app.set_tenant_context(
 
 DO $$
 BEGIN
-  IF (SELECT count(*) FROM app.media_objects) <> 2
+  IF NOT EXISTS (
+       SELECT 1 FROM app.media_objects
+       WHERE id = '20000000-0000-0000-0000-000000000201'
+     )
+     OR NOT EXISTS (
+       SELECT 1 FROM app.media_objects
+       WHERE id = '20000000-0000-0000-0000-000000000202'
+     )
      OR EXISTS (
        SELECT 1 FROM app.media_objects
        WHERE id = '20000000-0000-0000-0000-000000000203'
@@ -101,7 +108,8 @@ BEGIN
     'avatar',
     '10000000-0000-0000-0000-000000000201/20000000-0000-0000-0000-000000000205',
     'viewer-avatar.png', 'image/png', 10
-  );
+  )
+  ON CONFLICT (id) DO NOTHING;
 END
 $$;
 COMMIT;

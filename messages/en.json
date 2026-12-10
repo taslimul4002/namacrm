@@ -1906,6 +1906,7 @@
       "mirrorInboundOffWarning": "New attachments will stop being copied and will become unavailable about 30 days after they arrive.",
       "mirrorInboundSaveFailed": "Could not update the attachment setting.",
       "loadFailed": "Failed to load WhatsApp configuration",
+      "inboundMigrationWarning": "Inbound webhook migration is incomplete. Meta registration does not mean incoming messages will reach this inbox. Do not connect a live number yet.",
       "phoneNumberIdRequired": "Phone Number ID is required",
       "accessTokenRequired": "Access Token is required for initial setup",
       "reenterAccessToken": "Please re-enter the Access Token to save changes",

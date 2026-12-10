@@ -1906,6 +1906,7 @@
       "mirrorInboundOffWarning": "새 첨부파일이 더 이상 복사되지 않으며, 도착 후 약 30일이 지나면 볼 수 없게 됩니다.",
       "mirrorInboundSaveFailed": "첨부파일 설정을 업데이트하지 못했습니다.",
       "loadFailed": "WhatsApp 설정을 불러오지 못했습니다",
+      "inboundMigrationWarning": "수신 웹훅 마이그레이션이 완료되지 않았습니다. Meta에 등록해도 수신 메시지가 이 받은 편지함에 도착한다는 보장은 없습니다. 아직 운영 중인 번호를 연결하지 마세요.",
       "phoneNumberIdRequired": "전화번호 ID는 필수입니다",
       "accessTokenRequired": "처음 설정할 때는 액세스 토큰이 필요합니다",
       "reenterAccessToken": "변경 사항을 저장하려면 액세스 토큰을 다시 입력하세요",

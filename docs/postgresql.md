@@ -191,14 +191,39 @@ mutable only by admins. Background workers can read configuration only inside
 their established tenant context. The cross-account phone-number check is a
 restricted admin-only function, and a unique constraint remains the race-safe
 backstop. The config route encrypts tokens before storing and never returns
-them in its response. The existing message templates and Meta webhook are not
-migrated by this step.
+them in its response. The WhatsApp settings screen, media-retention toggle,
+and registration diagnostics use authenticated PostgreSQL APIs. The existing
+message templates and Meta webhook are not migrated: the webhook still reads
+Supabase configuration and writes inbound messages to Supabase, so a number
+configured only in PostgreSQL cannot receive messages in the PostgreSQL inbox.
+Do not connect a live number or treat a successful Meta registration check as
+proof that inbound delivery works until webhook ingestion and its downstream
+dependencies are migrated.
 
 Apply the live updates migration after the WhatsApp configuration migration:
 
 ```powershell
 psql "$env:DATABASE_URL" -v ON_ERROR_STOP=1 -f db\migrations\0010_postgresql_live_updates.sql
 ```
+
+Apply the quick replies migration after live updates:
+
+```powershell
+psql "$env:DATABASE_URL" -v ON_ERROR_STOP=1 -f db\migrations\0011_postgresql_quick_replies.sql
+```
+
+Quick replies use PostgreSQL rather than Supabase. Account members can read
+them; agents and admins can create, edit, and delete them. Existing Supabase
+quick replies are not imported.
+
+Apply the authentication ID defaults migration after quick replies:
+
+```powershell
+psql "$env:DATABASE_URL" -v ON_ERROR_STOP=1 -f db\migrations\0012_postgresql_auth_id_defaults.sql
+```
+
+Better Auth relies on PostgreSQL to generate UUIDs for authentication accounts,
+sessions, and verification records. This migration adds the required defaults.
 
 The migration adds account-scoped PostgreSQL presence and transaction-committed
 invalidation triggers for messages, conversations, reactions, notifications,
@@ -316,4 +341,18 @@ and confirms the invalidation triggers are installed after migration 0010:
 
 ```powershell
 psql "$env:DATABASE_URL" -v ON_ERROR_STOP=1 -f db\tests\live-updates-isolation.sql
+```
+
+The quick replies isolation test checks account isolation, viewer write
+restrictions, agent access, and author identity after migration 0011:
+
+```powershell
+psql "$env:DATABASE_URL" -v ON_ERROR_STOP=1 -f db\tests\quick-replies-isolation.sql
+```
+
+The authentication ID test checks that the restricted auth role can create
+records without explicitly providing UUIDs after migration 0012:
+
+```powershell
+psql "$env:DATABASE_URL" -v ON_ERROR_STOP=1 -f db\tests\auth-id-defaults.sql
 ```

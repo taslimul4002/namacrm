@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server'
-import { createClient } from '@/lib/supabase/server'
+import { requirePostgresRole, toErrorResponse } from '@/lib/auth/account'
 import { decrypt } from '@/lib/whatsapp/encryption'
+import { getWhatsAppConfig } from '@/lib/whatsapp/postgres-config'
 import {
   getSubscribedApps,
   verifyPhoneNumber,
@@ -33,40 +34,19 @@ const t = getT('Api')
  * what the UI badges on.
  */
 export async function GET() {
-  const supabase = await createClient()
-  const {
-    data: { user },
-    error: authError,
-  } = await supabase.auth.getUser()
-  if (authError || !user) {
-    return NextResponse.json({ error: t('common.unauthorized') }, { status: 401 })
+  try {
+    return await verifyRegistration()
+  } catch (error) {
+    return toErrorResponse(error)
   }
+}
 
-  const limit = checkRateLimit(`whatsapp-admin:${user.id}`, RATE_LIMITS.whatsappAdmin)
+async function verifyRegistration() {
+  const account = await requirePostgresRole('viewer')
+  const limit = checkRateLimit(`whatsapp-admin:${account.userId}`, RATE_LIMITS.whatsappAdmin)
   if (!limit.success) return rateLimitResponse(limit)
 
-  // whatsapp_config is one-row-per-account post-017. Resolve the
-  // caller's account_id so a teammate who joined an existing account
-  // sees the same registration state as the admin who set it up.
-  const { data: profile } = await supabase
-    .from('profiles')
-    .select('account_id')
-    .eq('user_id', user.id)
-    .maybeSingle()
-  const accountId = profile?.account_id as string | undefined
-  if (!accountId) {
-    return NextResponse.json({
-      live: false,
-      checks: { config_exists: false },
-      message: t('common.profileNotLinked'),
-    })
-  }
-
-  const { data: config } = await supabase
-    .from('whatsapp_config')
-    .select('*')
-    .eq('account_id', accountId)
-    .maybeSingle()
+  const config = await getWhatsAppConfig(account)
 
   if (!config) {
     return NextResponse.json({

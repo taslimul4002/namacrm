@@ -1906,6 +1906,7 @@
       "mirrorInboundOffWarning": "Novos anexos deixarão de ser copiados e ficarão indisponíveis cerca de 30 dias após a chegada.",
       "mirrorInboundSaveFailed": "Não foi possível atualizar a configuração de anexos.",
       "loadFailed": "Falha ao carregar a configuração do WhatsApp",
+      "inboundMigrationWarning": "A migração do webhook de entrada está incompleta. O registro na Meta não garante que as mensagens cheguem a esta caixa de entrada. Ainda não conecte um número em uso.",
       "phoneNumberIdRequired": "O Phone Number ID é obrigatório",
       "accessTokenRequired": "O token de acesso é obrigatório na configuração inicial",
       "reenterAccessToken": "Informe novamente o token de acesso para salvar as alterações",

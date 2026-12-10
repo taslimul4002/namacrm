@@ -2,43 +2,29 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const h = vi.hoisted(() => ({
   row: null as Record<string, unknown> | null,
-  updates: [] as Record<string, unknown>[],
+  queries: [] as Array<{ sql: string; values: unknown[] }>,
 }))
 
 vi.mock('@/lib/auth/account', () => ({
-  requireRole: vi.fn(async () => ({ accountId: 'acc-1', userId: 'user-1' })),
-  toErrorResponse: vi.fn(() => Response.json({ error: 'auth' }, { status: 403 })),
+  requirePostgresRole: vi.fn(async () => ({ accountId: 'acc-1', userId: 'user-1' })),
+  toErrorResponse: vi.fn(() => Response.json({ error: 'failed' }, { status: 500 })),
 }))
 
-vi.mock('@/lib/automations/admin-client', () => ({
-  supabaseAdmin: () => ({
-    from: () => {
-      let op = 'select'
-      const builder: Record<string, unknown> = {
-        select: () => builder,
-        eq: () => builder,
-        update: (patch: Record<string, unknown>) => {
-          op = 'update'
-          h.updates.push(patch)
-          return builder
-        },
-        delete: () => {
-          op = 'delete'
-          return builder
-        },
-        maybeSingle: () => Promise.resolve({ data: h.row, error: null }),
-        then: (resolve: (v: { data: unknown; error: null }) => void) =>
-          resolve({
-            data: op === 'delete' ? (h.row ? [{ id: 'q' }] : []) : null,
-            error: null,
-          }),
-      }
-      return builder
-    },
-  }),
+vi.mock('@/lib/postgres/tenant-transaction', () => ({
+  withTenantTransaction: async (_ctx: unknown, operation: (client: unknown) => unknown) =>
+    operation({
+      query: async (sql: string, values: unknown[]) => {
+        h.queries.push({ sql, values })
+        if (sql.startsWith('SELECT') || sql.startsWith('DELETE')) {
+          return { rows: h.row ? [h.row] : [] }
+        }
+        return { rows: [] }
+      },
+    }),
 }))
 
 import { DELETE, PATCH } from './route'
+import { requirePostgresRole } from '@/lib/auth/account'
 
 const ID = '3f2b8c1e-9a4d-4e2f-b6a1-0c9d8e7f6a5b'
 const params = (id = ID) => ({ params: Promise.resolve({ id }) })
@@ -53,42 +39,49 @@ function patch(body: unknown) {
 
 beforeEach(() => {
   h.row = { kind: 'text', content_text: 'Hi', interactive_payload: null }
-  h.updates = []
+  h.queries = []
+  vi.clearAllMocks()
 })
 
 describe('/api/quick-replies/[id]', () => {
-  it('PATCH returns 404 for a quick reply outside the account or missing', async () => {
+  it('returns 404 for a quick reply outside the account or missing', async () => {
     h.row = null
-    const res = await PATCH(patch({ title: 'x' }), params())
-    expect(res.status).toBe(404)
-    expect(h.updates).toHaveLength(0)
+    expect((await PATCH(patch({ title: 'x' }), params())).status).toBe(404)
+    expect(h.queries).toHaveLength(1)
+    expect(h.queries[0].values).toEqual([ID, 'acc-1'])
   })
 
-  it('PATCH returns 404 for a non-UUID id without querying', async () => {
-    const res = await PATCH(patch({ title: 'x' }), params('nope'))
-    expect(res.status).toBe(404)
+  it('returns 404 for a non-UUID id without querying', async () => {
+    expect((await PATCH(patch({ title: 'x' }), params('nope'))).status).toBe(404)
+    expect(h.queries).toHaveLength(0)
   })
 
-  it('PATCH rejects emptying a text snippet without a kind', async () => {
-    const res = await PATCH(patch({ content_text: '' }), params())
-    expect(res.status).toBe(400)
-    expect(h.updates).toHaveLength(0)
+  it('rejects emptying a text snippet', async () => {
+    expect((await PATCH(patch({ content_text: '' }), params())).status).toBe(400)
+    expect(h.queries).toHaveLength(1)
   })
 
-  it('PATCH writes a valid partial edit', async () => {
-    const res = await PATCH(patch({ content_text: 'Hello' }), params())
-    expect(res.status).toBe(200)
-    expect(h.updates).toEqual([{ content_text: 'Hello' }])
+  it('locks and updates the account-scoped row with an agent role', async () => {
+    expect((await PATCH(patch({ content_text: 'Hello' }), params())).status).toBe(200)
+    expect(requirePostgresRole).toHaveBeenCalledWith('agent')
+    expect(h.queries[0].sql).toContain('FOR UPDATE')
+    expect(h.queries[1].values).toEqual([ID, 'acc-1', 'Hello'])
   })
 
-  it('DELETE returns 404 when nothing was deleted', async () => {
+  it('switches to interactive content in one update', async () => {
+    const payload = { kind: 'buttons', body: 'Pick one', buttons: [{ id: 'yes', title: 'Yes' }] }
+    expect((await PATCH(patch({ kind: 'interactive', interactive_payload: payload }), params())).status).toBe(200)
+    expect(h.queries[1].values).toEqual([ID, 'acc-1', 'interactive', null, JSON.stringify(payload)])
+  })
+
+  it('returns 404 when deleting a missing row', async () => {
     h.row = null
-    const res = await DELETE(new Request('http://localhost'), params())
-    expect(res.status).toBe(404)
+    expect((await DELETE(new Request('http://localhost'), params())).status).toBe(404)
   })
 
-  it('DELETE returns ok when the row was deleted', async () => {
-    const res = await DELETE(new Request('http://localhost'), params())
-    expect(res.status).toBe(200)
+  it('deletes only from the current account', async () => {
+    expect((await DELETE(new Request('http://localhost'), params())).status).toBe(200)
+    expect(h.queries[0].values).toEqual([ID, 'acc-1'])
+    expect(requirePostgresRole).toHaveBeenCalledWith('agent')
   })
 })

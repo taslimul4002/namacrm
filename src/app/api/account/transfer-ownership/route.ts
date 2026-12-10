@@ -20,7 +20,7 @@
 
 import { NextResponse } from "next/server";
 
-import { requireRole, toErrorResponse } from "@/lib/auth/account";
+import { requirePostgresRole, toErrorResponse } from "@/lib/auth/account";
 import { hasTrustedRequestOrigin } from "@/lib/auth/origin";
 import { getAuthPool } from "@/lib/postgres/auth-pool";
 import {
@@ -69,10 +69,7 @@ export async function POST(request: Request) {
     if (!hasTrustedRequestOrigin(request)) {
       return NextResponse.json({ error: t("common.forbidden") }, { status: 403 });
     }
-    // `requireRole('owner')` is belt-and-braces — the RPC checks
-    // this too, but failing fast here saves a Supabase round trip
-    // on the obvious "admin trying to transfer" case.
-    const ctx = await requireRole("owner");
+    const ctx = await requirePostgresRole("owner");
 
     // Rate-limit owner-only transfers. Legitimate use is one click
     // every few months at most; a script run in a loop would

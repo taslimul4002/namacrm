@@ -15,7 +15,7 @@
 
 import { NextResponse } from "next/server";
 
-import { requireRole, toErrorResponse } from "@/lib/auth/account";
+import { requirePostgresRole, toErrorResponse } from "@/lib/auth/account";
 import { hasTrustedRequestOrigin } from "@/lib/auth/origin";
 import { getAuthPool } from "@/lib/postgres/auth-pool";
 import {
@@ -36,7 +36,7 @@ export async function DELETE(
       return NextResponse.json({ error: t("common.forbidden") }, { status: 403 });
     }
 
-    const ctx = await requireRole("admin");
+    const ctx = await requirePostgresRole("admin");
 
     const limit = checkRateLimit(
       `admin:inviteRevoke:${ctx.userId}`,
